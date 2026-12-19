@@ -116,7 +116,10 @@ h1 {
 .exam-list {
   display: grid;
   gap: 10px;
-  margin-top: 14px;
+}
+
+#entry-section:has(#login[hidden]) .label {
+  display: none;
 }
 
 .exam-choice {
@@ -162,6 +165,10 @@ code {
   margin-top: 24px;
 }
 
+.actions:not(:has(button:not([hidden]))) {
+  display: none;
+}
+
 button {
   background: var(--primary);
   border: 0;
@@ -173,10 +180,27 @@ button {
   padding: 10px 16px;
 }
 
-button#end {
+button#end,
+button#logout {
   background: transparent;
   border: 1px solid var(--border);
   color: var(--foreground);
+}
+
+button#logout {
+  margin-left: auto;
+  padding: 7px 13px;
+  white-space: nowrap;
+}
+
+button#logout:hover {
+  background: rgb(76 115 255 / 8%);
+  border-color: var(--primary);
+}
+
+button#logout:disabled {
+  cursor: wait;
+  opacity: .65;
 }
 
 .error {

@@ -513,7 +513,8 @@ func (s *PostgresStore) ListAvailableExamsForUser(ctx context.Context, userID st
 		return nil, err
 	}
 	defer rows.Close()
-	var out []AvailableExam
+	// The student shell expects a JSON array even without assignments.
+	out := make([]AvailableExam, 0)
 	for rows.Next() {
 		var exam AvailableExam
 		if err := rows.Scan(&exam.ID, &exam.Name, &exam.Hashtag, &exam.BaseURL, &exam.State, &exam.StartsAt, &exam.EndsAt, &exam.Completed); err != nil {

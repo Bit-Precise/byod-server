@@ -78,8 +78,10 @@ const status = document.querySelector<HTMLElement>('#status')!;
 const launch = document.querySelector<HTMLButtonElement>('#launch')!;
 const end = document.querySelector<HTMLButtonElement>('#end')!;
 const login = document.querySelector<HTMLButtonElement>('#login')!;
+const logout = document.querySelector<HTMLButtonElement>('#logout')!;
 const examList = document.querySelector<HTMLElement>('#exam-list')!;
 
+let accountCSRF = '';
 let heartbeatTimer: number | undefined;
 let countdownTimer: number | undefined;
 let startPollTimer: number | undefined;
@@ -148,8 +150,6 @@ class ExamDiagnostics {
           event.data?.type !== 'diagnosticCapability' || event.data.enabled !== true ||
           this.enabledWindow) return;
       this.enabledWindow = true;
-      const notice = document.querySelector<HTMLElement>('#diagnostic-notice');
-      if (notice && this.startup) notice.hidden = false;
       this.step('bridge_ready');
       const params = new URLSearchParams(location.search);
       if (params.has('target') || params.get('action') === 'complete') this.resume();
@@ -203,8 +203,6 @@ class ExamDiagnostics {
   private enable() {
     if (this.active || !this.enabledWindow || !this.capable) return;
     this.active = true;
-    const notice = document.querySelector<HTMLElement>('#diagnostic-notice');
-    if (notice) notice.hidden = false;
     void this.requestGrant();
   }
 
@@ -246,8 +244,6 @@ class ExamDiagnostics {
     this.last.clear();
     this.start = performance.now();
     if (this.box) this.box.hidden = true;
-    const notice = document.querySelector<HTMLElement>('#diagnostic-notice');
-    if (notice) notice.hidden = !this.startup || !this.enabledWindow;
   }
 
   step(stage: Stage, result: Result = 'ok') {
@@ -415,7 +411,7 @@ async function readControlJSON(stage: Operation, response: Response) {
     throw error;
   }
   const invalid = !value || typeof value !== 'object' ||
-      (stage === 'account_lookup' && (Array.isArray(value) || !value.csrf_token)) ||
+      (stage === 'account_lookup' && (typeof value.csrf_token !== 'string' || !value.csrf_token)) ||
       (stage === 'exam_list' && (!Array.isArray(value) ||
        !value.every(item => item && typeof item.id === 'string' && item.id))) ||
       (stage === 'session_create' && (!value.session_id || !value.browser_token)) ||
@@ -597,6 +593,11 @@ function clearLocalSession() {
 function showEntry() {
   clearTimers();
   clearNativeExamState();
+  accountCSRF = '';
+  logout.hidden = true;
+  currentConfig = undefined;
+  launch.onclick = end.onclick = null;
+  targetElement.textContent = scheduleElement.textContent = countdownElement.textContent = '';
   title.textContent = 'Sign in to BYOD exams';
   message.textContent = 'Sign in with Connect to see the exams assigned to you.';
   entrySection.hidden = false;
@@ -617,10 +618,37 @@ function returnToEntry(messageText = 'The exam session expired. Sign in with Con
   clearLocalSession();
   const url = new URL(window.location.href);
   url.search = '';
+  url.hash = '';
   window.history.replaceState({}, '', url.toString());
   showEntry();
   entryError.textContent = messageText;
-  entryError.hidden = false;
+  entryError.hidden = !messageText;
+}
+
+async function signOut() {
+  if (logout.hidden || logout.disabled || !accountCSRF) return;
+  logout.disabled = true;
+  logout.textContent = 'Signing out…';
+  examList.inert = true;
+  launch.disabled = true;
+  try {
+    const response = await fetch('/auth/logout', {
+      method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: {'X-CSRF-Token': accountCSRF}, signal: AbortSignal.timeout(10000),
+    });
+    // An expired account is already signed out. Never submit an exam here.
+    if (response.status !== 204 && response.status !== 401) throw new Error('logout failed');
+    returnToEntry('');
+    status.textContent = 'Signed out';
+    login.focus();
+  } catch {
+    status.textContent = 'Could not sign out. Please try again.';
+  } finally {
+    logout.textContent = 'Sign out';
+    logout.disabled = false;
+    examList.inert = false;
+    launch.disabled = false;
+  }
 }
 
 function showInvalidLink(text = 'The browser did not start an exam session and remains in normal mode.') {
@@ -636,6 +664,7 @@ function showInvalidLink(text = 'The browser did not start an exam session and r
   end.hidden = true;
   status.textContent = 'No exam restrictions are active';
   login.hidden = true;
+  logout.hidden = true;
   examList.hidden = true;
 }
 
@@ -643,6 +672,20 @@ function showEnded(text = 'The exam is complete. This student cannot enter it ag
   clearLocalSession();
   showInvalidLink(text);
   title.textContent = 'Exam completed';
+  // A native return after submission loads a fresh document without /auth/me.
+  if (accountCSRF) {
+    logout.hidden = false;
+  } else {
+    void fetch('/auth/me', {credentials: 'same-origin', cache: 'no-store',
+                            redirect: 'error', signal: AbortSignal.timeout(5000)})
+        .then(response => response.ok ? response.json() : null)
+        .then(account => {
+          if (typeof account?.csrf_token === 'string' && account.csrf_token) {
+            accountCSRF = account.csrf_token;
+            logout.hidden = false;
+          }
+        }).catch(() => {});
+  }
 }
 
 function examId(target: URL): string {
@@ -768,6 +811,7 @@ function showConfirm(target: URL, config: ExamConfig, sessionID: string) {
 
 function showReady(target: URL, config: ExamConfig, sessionID: string) {
   clearTimers();
+  logout.hidden = true;
 	title.textContent = examName(config);
   message.textContent = 'The signed exam policy is active. Submit when you finish.';
   targetElement.textContent = target.href;
@@ -834,6 +878,7 @@ function showReady(target: URL, config: ExamConfig, sessionID: string) {
 
 async function startExam(target: URL, config: ExamConfig, sessionID: string) {
   const token = localStorage.getItem(storageToken) || '';
+  logout.disabled = true;
   launch.disabled = true;
   status.textContent = 'Starting exam…';
   try {
@@ -886,6 +931,7 @@ async function startExam(target: URL, config: ExamConfig, sessionID: string) {
     status.textContent = `Unable to start the exam${detail}`;
   } finally {
     launch.disabled = false;
+    logout.disabled = false;
   }
 }
 
@@ -994,8 +1040,8 @@ function examLabel(exam: AvailableExam): string {
 function showExamChoices(exams: AvailableExam[]) {
   clearTimers();
   clearNativeExamState();
-  title.textContent = 'Choose an exam';
-  message.textContent = 'Select one of the exams assigned to your Connect account.';
+  title.textContent = exams.length ? 'Choose an exam' : 'Your exams';
+  message.textContent = exams.length ? 'Select one of the exams assigned to your Connect account.' : '';
   entrySection.hidden = false;
   targetSection.hidden = true;
   scheduleSection.hidden = true;
@@ -1008,7 +1054,7 @@ function showExamChoices(exams: AvailableExam[]) {
   if (!exams.length) {
     entryError.textContent = '暂无可用考试';
     entryError.hidden = false;
-    status.textContent = 'Signed in; no exam assignments';
+    status.textContent = 'Signed in';
     return;
   }
   entryError.hidden = true;
@@ -1040,7 +1086,13 @@ async function loadAvailableExams() {
       return;
     }
     if (!me.ok) throw new Error('account lookup failed');
-    diagnostics.account(await readControlJSON('account_lookup', me));
+    const account = await readControlJSON('account_lookup', me);
+    accountCSRF = account.csrf_token;
+    title.textContent = 'Your exams';
+    message.textContent = '';
+    login.hidden = true;
+    status.textContent = 'Signed in';
+    diagnostics.account(account);
     const response = await controlRequest('exam_list', new URL('/v1/exams/available', serviceOrigin), {credentials: 'include'});
     if (response.status === 401) {
       showEntry();
@@ -1055,10 +1107,13 @@ async function loadAvailableExams() {
     entryError.hidden = false;
   } finally {
     login.disabled = false;
+    logout.hidden = !accountCSRF;
   }
 }
 
 async function selectExam(exam: AvailableExam) {
+  if (logout.disabled) return;
+  logout.disabled = true;
   const target = new URL(`${serviceOrigin}/${encodeURIComponent(exam.id)}`);
   const url = new URL(window.location.href);
   url.search = '';
@@ -1112,10 +1167,12 @@ async function selectExam(exam: AvailableExam) {
     entryError.hidden = false;
   } finally {
     login.disabled = false;
+    logout.disabled = false;
   }
 }
 
 login.onclick = () => beginConnectLogin();
+logout.onclick = () => signOut();
 
 // The HTTPS shell must be embedded by the browser-owned Grips document. If a
 // stale OIDC return URI or a bookmarked HTTPS URL lands here top-level, native

@@ -21,18 +21,20 @@ const session = 'private-session';
 const ticket = 'eeeeeeee-aaaa-bbbb-cccc-dddddddddddd';
 const target = new URL(origin+'/private-id');
 
-function shell(startup = false) {
+function shell(startup = false, initial = '?violation=background', responses = []) {
   const elements = new Map(), timers = new Map(), listeners = new Map();
   const business = [], deliveries = [], requests = [], grants = [], messages = [];
-  const element = () => ({hidden:true,replaceChildren(){},append(){},addEventListener(){}});
+  const removed = [], logouts = [];
+  const element = () => ({hidden:true,children:[],replaceChildren(){this.children=[];},
+    append(...nodes){this.children.push(...nodes);},addEventListener(){},focus(){}});
   function find(k) {
     if (!elements.has(k)) elements.set(k,element());
     return elements.get(k);
   }
   const parent = {postMessage:m => messages.push(m)};
-  const location = new URL(origin+'/?ended=1');
+  const location = new URL(origin+'/'+initial);
   const window = {
-    parent, top:parent, location, history:{replaceState(){}},
+    parent, top:parent, location, history:{replaceState(_s,_t,url){location.href=url;}},
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type,[]);
       listeners.get(type).push(fn);
@@ -43,9 +45,9 @@ function shell(startup = false) {
     clearInterval(fn) {timers.delete(fn);},
   };
   let now = 0;
-  const events = [], queue = [];
+  const events = [], queue = [...responses];
   const context = {window, document:{documentElement:{dataset:{startupDiagnostics:String(startup)}},querySelector:find,createElement:element},
-    localStorage:{getItem:()=> 'private-token',removeItem(){},setItem(){}},
+    localStorage:{getItem:()=> 'private-token',removeItem(key){removed.push(key);},setItem(){}},
     performance:{now:()=>now}, navigator:{userAgent:'private-UA BYODBrowser/160.0.8195.45'},
     location,URL,URLSearchParams,crypto,AbortController,AbortSignal,TypeError,
     setTimeout:window.setTimeout,
@@ -66,6 +68,7 @@ function shell(startup = false) {
         return deliveries.shift() ?? json({},202);
       }
       business.push(path);
+      if (path === '/auth/logout') logouts.push(init);
       const response = queue.shift();
       if (response instanceof Error) throw response;
       assert(response,'unexpected business request');
@@ -89,8 +92,74 @@ function shell(startup = false) {
     await tick();
   }
   return {...api,events,requests,grants,queue,deliveries,find,handshake,enable,emit,run,
-    advance:ms=>{now+=ms;},business,messages};
+    advance:ms=>{now+=ms;},business,messages,removed,logouts,location};
 }
+
+test('entry removes both notices and signs out independently of diagnostics',async()=>{
+  const html=readFileSync(new URL('dist/index.html',import.meta.url),'utf8');
+  assert.doesNotMatch(html,/考试期间会记录|为排查故障|diagnostic-notice/);
+  assert.match(html,/id="logout"[^>]*hidden>Sign out/);
+  for(const exams of [[],[config.exam]]){
+    const s=shell();
+    s.queue.push(json({csrf_token:auth.csrf_token}),json(exams),new Response(null,{status:204}));
+    await s.loadAvailableExams();
+    assert.equal(s.find('#logout').hidden,false);
+    assert.equal(s.find('#exam-list').children.length,exams.length);
+    await s.find('#logout').onclick();
+    assert.deepEqual(s.business,['/auth/me','/v1/exams/available','/auth/logout']);
+    assert.equal(s.logouts[0].method,'POST');
+    assert.equal(s.logouts[0].credentials,'same-origin');
+    assert.equal(s.logouts[0].headers['X-CSRF-Token'],auth.csrf_token);
+    assert.deepEqual(s.removed,['byod.browser_token','byod.session_id','byod.exam_id']);
+    assert.equal(s.location.search,'');
+    assert.equal(s.find('#exam-list').children.length,0);
+    assert.equal(s.find('#logout').hidden,true);
+    assert.equal(s.find('#login').hidden,false);
+    assert.equal(s.find('#status').textContent,'Signed out');
+  }
+});
+
+test('failed logout can be retried, simultaneous selection and duplicate logout are blocked',async()=>{
+  const s=shell();s.handshake();
+  let resolve;
+  s.queue.push(json(auth),json([config.exam]),new Promise(r=>{resolve=r;}),json({},401));
+  await s.loadAvailableExams();
+  await tick();
+  const logout=s.find('#logout');
+  const pending=logout.onclick();
+  assert.equal(logout.disabled,true);
+  await logout.onclick();
+  await s.selectExam(config.exam);
+  resolve(json({},503));
+  await pending;
+  assert.equal(s.logouts.length,1);
+  assert.equal(s.removed.length,0);
+  assert.equal(logout.disabled,false);
+  assert.match(s.find('#status').textContent,/try again/);
+  await logout.onclick();
+  assert.equal(s.diagnostics.nativeConfig().diagnosticNonce,undefined);
+  assert.equal(s.find('#login').hidden,false);
+  assert.equal(logout.hidden,true);
+  assert.deepEqual(s.business,['/auth/me','/v1/exams/available','/auth/logout','/auth/logout']);
+});
+
+test('logout is hidden before login and during an active exam, available after submission',async()=>{
+  const s=shell(false,'',[json({},401)]);
+  await tick();
+  assert.equal(s.find('#logout').hidden,true);
+  s.queue.push(json(auth),json([config.exam]));
+  await s.loadAvailableExams();
+  s.showReady(target,config,session);
+  assert.equal(s.find('#logout').hidden,true);
+  await s.find('#logout').onclick();
+  assert.equal(s.logouts.length,0);
+  const ended=shell(false,'?ended=1',[json(auth),new Response(null,{status:204})]);
+  await tick();
+  assert.equal(ended.find('#logout').hidden,false);
+  await ended.find('#logout').onclick();
+  assert.deepEqual(ended.business,['/auth/me','/auth/logout']);
+  assert.equal(ended.find('#login').hidden,false);
+});
 
 test('both trusted capability and pilot required, pagehide clears the grant',async()=>{
   const s=shell();

@@ -105,3 +105,36 @@ func TestPostgresExamLifecycle(t *testing.T) {
 		t.Fatalf("completed student re-entered: %d %s", second.Code, second.Body.String())
 	}
 }
+
+func TestPostgresStudentSignOutWithoutExams(t *testing.T) {
+	s := newSplitFixture(t).control
+	ctx := context.Background()
+	user, err := s.ExamStore.ResolveIdentity(ctx, OIDCIdentity{Issuer: s.identityIssuer(), Subject: randomToken(12), Name: "Unassigned student"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := randomToken(32)
+	if _, err := s.ExamStore.db.ExecContext(ctx, `INSERT INTO byod_user_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`, digestToken(login), user.ID); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, csrf string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.AddCookie(&http.Cookie{Name: s.loginCookieName(), Value: login})
+		r.Header.Set("Origin", s.ExamOrigin)
+		r.Header.Set("X-CSRF-Token", csrf)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s returned %d, want %d", method, path, w.Code, want)
+		}
+		return w
+	}
+	request(http.MethodPost, "/auth/logout", "", http.StatusForbidden)
+	exams := request(http.MethodGet, "/v1/exams/available", "", http.StatusOK)
+	if strings.TrimSpace(exams.Body.String()) != "[]" {
+		t.Fatal("expected an empty array for a student without exams")
+	}
+	request(http.MethodPost, "/auth/logout", s.csrfToken(login), http.StatusNoContent)
+	request(http.MethodGet, "/auth/me", "", http.StatusUnauthorized)
+}
