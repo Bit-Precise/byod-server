@@ -31,6 +31,37 @@ async function choose(page: Page, label: string, choice: string) {
   await page.getByRole("option", { name: choice, exact: true }).click();
 }
 
+test.describe("editing exam dates in Shanghai", () => {
+  test.use({ timezoneId: "Asia/Shanghai" });
+
+  test("repeated saves preserve the exact window and only edited bounds change", async ({ page }) => {
+    const { saved, exam } = await mockAPI(page);
+    const times = { starts_at: "2026-12-18T15:00:31.123456Z", ends_at: "2026-12-26T12:04:00Z" };
+    Object.assign(exam, times);
+    const edit = `/admin/exams/${examID}/edit`;
+    const save = page.getByRole("button", { name: "保存考试", exact: true });
+    for (let i = 0; i < 2; i++) {
+      await page.goto(edit);
+      await expect(page.locator("#exam-start")).toHaveValue("2026-12-18T23:00");
+      await expect(page.locator("#exam-end")).toHaveValue("2026-12-26T20:04");
+      await save.click();
+      await expect.poll(() => saved.length).toBe(i + 1);
+      expect(saved[i]).toMatchObject(times);
+    }
+    await page.goto(edit);
+    await page.locator("#exam-end").fill("2026-12-27T01:15");
+    await save.click();
+    await expect.poll(() => saved.length).toBe(3);
+    expect(saved[2]).toMatchObject({ starts_at: times.starts_at, ends_at: "2026-12-26T17:15:00.000Z" });
+    await page.goto(edit);
+    await expect(page.locator("#exam-end")).toHaveValue("2026-12-27T01:15");
+    await page.locator("#exam-start").clear();
+    await save.click();
+    await expect.poll(() => saved.length).toBe(4);
+    expect(saved[3].starts_at).toBeNull();
+  });
+});
+
 test("edit and reopen without JSON; preserves extensions and independent routing lists", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

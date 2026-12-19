@@ -335,29 +335,27 @@ func (s *PostgresStore) UpdateExam(ctx context.Context, ref, hashtag, base strin
 }
 
 func (s *PostgresStore) UpdateExamNamed(ctx context.Context, ref, name, hashtag, base string, start, end *time.Time, policy map[string]any) (*StoredExam, error) {
-	existing, ok, err := s.GetExam(ctx, ref)
+	id, err := s.resolveExamID(ctx, ref)
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, sql.ErrNoRows
 	}
 	u, p, err := s.validateExamDefinition(name, hashtag, base, start, end, policy)
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE byod_exams SET name=$2,hashtag=$3,base_url=$4,starts_at=$5,ends_at=$6,policy_json=$7,updated_at=now() WHERE id=$1`, existing.ID, name, hashtag, u.String(), start, end, p)
-	if err != nil {
-		return nil, err
-	}
-	exam, ok, err := s.GetExam(ctx, existing.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, sql.ErrNoRows
-	}
-	return exam, nil
+	// Apply the new window and its state together. Only an actual change to
+	// the window can reopen an ended exam. Editing never publishes a draft.
+	return s.scanExam(s.db.QueryRowContext(ctx, `UPDATE byod_exams SET
+		name=$2,hashtag=$3,base_url=$4,starts_at=$5,ends_at=$6,policy_json=$7,updated_at=now(),
+		state=CASE
+			WHEN state='draft' THEN state
+			WHEN state='ended' AND starts_at IS NOT DISTINCT FROM $5 AND ends_at IS NOT DISTINCT FROM $6 THEN state
+			WHEN $6 <= now() THEN 'ended'
+			WHEN $5 > now() THEN 'scheduled'
+			ELSE 'active' END
+		WHERE id=$1::uuid
+		RETURNING id::text,name,hashtag,btrim(exam_code),base_url,state,starts_at,ends_at,policy_json,updated_at::text`,
+		id, name, hashtag, u.String(), start, end, p))
 }
 func (s *PostgresStore) ListStudents(ctx context.Context, id string) ([]StoredStudent, error) {
 	key, err := s.resolveExamID(ctx, id)
@@ -509,7 +507,7 @@ func (s *PostgresStore) MarkExamEnded(ctx context.Context, id string, now time.T
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE byod_exams SET state='ended',updated_at=now() WHERE id=$1::uuid AND state <> 'ended' AND ends_at IS NOT NULL AND ends_at <= $2`, key, now)
+	_, err = s.db.ExecContext(ctx, `UPDATE byod_exams SET state='ended',updated_at=now() WHERE id=$1::uuid AND state IN ('scheduled','active') AND ends_at IS NOT NULL AND ends_at <= $2`, key, now)
 	return err
 }
 
@@ -634,7 +632,21 @@ func (s *PostgresStore) ExpireSessions(ctx context.Context, examID string, now t
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `UPDATE byod_sessions SET state='ended' WHERE exam_id=$1 AND state IN ('pending','authenticating','authenticated','active') RETURNING id,exam_id,subject,state,created_at,last_seen_at,violation_count`, key)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// An administrator may have extended the window since examWindow read it.
+	// Serialize expiry with edits so stale requests cannot submit a reopened exam.
+	var state string
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM byod_exams WHERE id=$1::uuid FOR UPDATE`, key).Scan(&state); err != nil {
+		return nil, err
+	}
+	if state != "ended" {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `UPDATE byod_sessions SET state='ended' WHERE exam_id=$1 AND state IN ('pending','authenticating','authenticated','active') RETURNING id,exam_id,subject,state,created_at,last_seen_at,violation_count`, key)
 	if err != nil {
 		return nil, err
 	}
@@ -653,13 +665,15 @@ func (s *PostgresStore) ExpireSessions(ctx context.Context, examID string, now t
 	_ = rows.Close()
 	for _, session := range out {
 		if session.Subject != "" {
-			if _, err := s.db.ExecContext(ctx, `INSERT INTO byod_exam_completions(exam_id,subject,session_id,completed_at)VALUES($1,$2,$3,$4)ON CONFLICT(exam_id,subject)DO NOTHING`, key, session.Subject, session.ID, now); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO byod_exam_completions(exam_id,subject,session_id,completed_at)VALUES($1,$2,$3,$4)ON CONFLICT(exam_id,subject)DO NOTHING`, key, session.Subject, session.ID, now); err != nil {
 				return nil, err
 			}
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE byod_tunnel_tickets SET used_at=$2 WHERE session_id IN (SELECT id FROM byod_sessions WHERE exam_id=$1) AND used_at IS NULL`, key, now)
-	return out, err
+	if _, err = tx.ExecContext(ctx, `UPDATE byod_tunnel_tickets SET used_at=$2 WHERE session_id IN (SELECT id FROM byod_sessions WHERE exam_id=$1) AND used_at IS NULL`, key, now); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit()
 }
 func (s *PostgresStore) DeleteExam(ctx context.Context, id string) error {
 	key, err := s.resolveExamID(ctx, id)

@@ -40,7 +40,9 @@ cookie。
 
 生产环境的每场考试通过管理后台写入 PostgreSQL。每场考试由服务端生成不可变的 UUID 主键 `id`；管理员填写独立的考试名称 `name` 和用户标签 `hashtag`，后者可修改且不参与内部关联。`base_url` 是考试开始后要打开的完整 HTTPS 页面 URL，例如 `https://cs101.gbu.edu.cn/paper/category/exam`；透明 tunnel 只使用它的 host/port 拨号，路径和查询参数由浏览器打开页面时使用，不做 TLS termination。`--upstream` 仅作为没有数据库记录时的本地开发回退值。
 
-考试状态由后端状态机维护：新建为 `draft`，发布时按开始时间进入 `scheduled` 或 `active`，到达开始/结束时间后由服务端自动推进为 `active`/`ended`。管理端不能直接写入 `state`。
+管理后台按浏览器本地时区显示、编辑考试时间。未修改的时间保留原始精度。调用 PATCH 时，省略起止时间字段会保留原值，显式传入 `null` 会清除对应时间限制。
+
+考试状态由后端维护。新建考试为 `draft`，需要单独发布。已发布考试改期后，后端按新时间立即判断状态，开考前为 `scheduled`，考试期间为 `active`，到达截止时间后为 `ended`。延长已结束考试的截止时间可以重新开放考试，已有交卷记录和已结束的会话保持不变。只改名称或策略不会重新开放考试。管理端不能直接写入 `state`。
 
 每场考试的策略可以通过 `--policy-file` 或 `BYOD_POLICY_FILE` 覆盖，格式参考
 [`policy.example.json`](policy.example.json)。中台会强制覆盖 `exam_id` 和

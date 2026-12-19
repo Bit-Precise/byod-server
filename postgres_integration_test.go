@@ -1,6 +1,7 @@
 package byodserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,6 +11,94 @@ import (
 	"testing"
 	"time"
 )
+
+func TestPostgresRescheduleExam(t *testing.T) {
+	f := newSplitFixture(t)
+	ctx := context.Background()
+	s := f.control
+	store, id := s.ExamStore, f.session.ExamID
+	exam, ok, err := store.GetExam(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("get exam: %v", err)
+	}
+	if err := store.SetExamAdmin(ctx, id, f.user.ID, true, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	login := randomToken(32)
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO byod_user_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`, digestToken(login), f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(fields map[string]any, want string) StoredExam {
+		t.Helper()
+		fields["name"], fields["hashtag"], fields["base_url"], fields["policy"] = "Renamed", exam.Hashtag, exam.BaseURL, exam.Policy
+		r := httptest.NewRequest(http.MethodPatch, "/admin/api/exams/"+id, bytes.NewReader(canonicalJSON(fields)))
+		r.AddCookie(&http.Cookie{Name: s.loginCookieName(), Value: login})
+		r.Header.Set("Origin", s.ExamOrigin)
+		r.Header.Set("X-CSRF-Token", s.csrfToken(login))
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		var saved StoredExam
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.State != want {
+			t.Fatalf("expected %s, got %d %s", want, w.Code, w.Body.String())
+		}
+		return saved
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	edit(map[string]any{"ends_at": past}, "ended")
+	if saved := edit(map[string]any{}, "ended"); saved.EndsAt == nil || !saved.EndsAt.Equal(past) {
+		t.Fatal("omitted end time changed")
+	}
+	edit(map[string]any{"ends_at": future}, "active")
+	if _, err := s.examWindow(ctx, id, gateStart); err != nil {
+		t.Fatalf("extended exam rejected entry: %v", err)
+	}
+	if expired, err := store.ExpireSessions(ctx, id, now); err != nil || len(expired) != 0 {
+		t.Fatalf("stale expiry affected reopened exam: %v", err)
+	}
+	if err := s.checkStudentEligibility(ctx, id, *f.user.Subject); err != nil {
+		t.Fatalf("unsubmitted student denied: %v", err)
+	}
+	// Even if a legacy record has a future deadline but is already ended,
+	// editing unrelated fields must not reopen it.
+	if err := store.SetExamState(ctx, id, "ended"); err != nil {
+		t.Fatal(err)
+	}
+	edit(map[string]any{"ends_at": future}, "ended")
+	edit(map[string]any{"starts_at": future, "ends_at": nil}, "scheduled")
+	if _, err := s.examWindow(ctx, id, gateStart); err != ErrExamNotStarted {
+		t.Fatalf("future exam gate: %v", err)
+	}
+	edit(map[string]any{"starts_at": past}, "active")
+	edit(map[string]any{"ends_at": now}, "ended")
+	if _, err := s.examWindow(ctx, id, gateStart); err != ErrExamEnded {
+		t.Fatalf("expired exam gate: %v", err)
+	}
+	edit(map[string]any{"ends_at": nil}, "active")
+	if err := s.checkStudentEligibility(ctx, id, *f.user.Subject); err != ErrExamAlreadyDone {
+		t.Fatalf("rescheduling lost completion: %v", err)
+	}
+	if session, err := store.GetSession(ctx, f.session.ID); err != nil || session.State != "ended" {
+		t.Fatalf("old session reopened: %v", err)
+	}
+}
+
+func TestPostgresEditingDraftNeverPublishesIt(t *testing.T) {
+	s := newSplitFixture(t).control
+	ctx := context.Background()
+	end := time.Now().Add(-time.Hour)
+	x, err := s.ExamStore.CreateExam(ctx, "draft-"+randomToken(8), "https://source.example", nil, &end, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.examWindow(ctx, x.ID, gateStart); err != ErrExamNotPublished {
+		t.Fatalf("expired draft gate: %v", err)
+	}
+	saved, err := s.ExamStore.UpdateExamNamed(ctx, x.ID, x.Name, x.Hashtag, x.BaseURL, nil, nil, nil)
+	if err != nil || saved.State != "draft" {
+		t.Fatalf("unexpected draft edit: %v, %v", saved, err)
+	}
+}
 
 // Run with BYOD_TEST_DATABASE_URL against an isolated test database. The
 // normal unit suite remains database-free, while this verifies the exact

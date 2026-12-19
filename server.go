@@ -1444,6 +1444,10 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPatch {
+			if found == nil {
+				s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "exam_not_found"})
+				return
+			}
 			var input struct {
 				Name     string         `json:"name"`
 				Hashtag  string         `json:"hashtag"`
@@ -1452,6 +1456,8 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request) {
 				EndsAt   *time.Time     `json:"ends_at"`
 				Policy   map[string]any `json:"policy"`
 			}
+			// Omitted bounds keep their values. Explicit null removes a bound.
+			input.StartsAt, input.EndsAt = found.StartsAt, found.EndsAt
 			decoder := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
 			decoder.DisallowUnknownFields()
 			if decoder.Decode(&input) != nil || !validExamName(input.Name) || !validExamHashtag(input.Hashtag) || input.BaseURL == "" {

@@ -83,6 +83,9 @@ func (s *Service) examWindow(ctx context.Context, examID string, gate examGate) 
 		exam = *loaded
 	}
 
+	if exam.State == "draft" || exam.State == "" {
+		return exam, ErrExamNotPublished
+	}
 	now := time.Now()
 	if exam.State == "ended" || (exam.EndsAt != nil && !now.Before(*exam.EndsAt)) {
 		if s.ExamStore != nil {
@@ -90,9 +93,6 @@ func (s *Service) examWindow(ctx context.Context, examID string, gate examGate) 
 			_ = s.expireExamSessions(ctx, exam.ID)
 		}
 		return exam, ErrExamEnded
-	}
-	if exam.State == "draft" || exam.State == "" {
-		return exam, ErrExamNotPublished
 	}
 	if exam.State == "scheduled" && exam.StartsAt != nil && !now.Before(*exam.StartsAt) {
 		exam.State = "active"

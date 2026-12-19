@@ -214,6 +214,21 @@ function formatDate(value?: string | number | null) {
     ? "—"
     : date.toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 }
+
+function examTimeInput(value?: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  // datetime-local needs the wall time at the exam's date, including any DST offset.
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function examTimeValue(input: string, original?: string | null) {
+  if (!input) return null;
+  // Preserve seconds, fractional seconds and the exact instant across repeated edits.
+  if (original && input === examTimeInput(original)) return original;
+  return new Date(input).toISOString();
+}
+
 function stateLabel(state: string) {
   return (
     (
@@ -1909,8 +1924,8 @@ function ExamDialog({
     setName(exam?.name || "");
     setHashtag(exam?.hashtag || "");
     setBaseURL(exam?.base_url || "");
-    setStarts(exam?.starts_at ? exam.starts_at.slice(0, 16) : "");
-    setEnds(exam?.ends_at ? exam.ends_at.slice(0, 16) : "");
+    setStarts(examTimeInput(exam?.starts_at));
+    setEnds(examTimeInput(exam?.ends_at));
     setPolicy(exam?.policy || {});
     setPolicyErrors({});
     setFormError("");
@@ -1948,8 +1963,8 @@ function ExamDialog({
       name: name.trim(),
       hashtag: hashtag.trim(),
       base_url: baseURL.trim(),
-      starts_at: starts ? new Date(starts).toISOString() : null,
-      ends_at: ends ? new Date(ends).toISOString() : null,
+      starts_at: examTimeValue(starts, exam?.starts_at),
+      ends_at: examTimeValue(ends, exam?.ends_at),
       policy: policyValue,
     };
     try {
