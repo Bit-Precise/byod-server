@@ -32,6 +32,7 @@ type diagnosticStep struct {
 type diagnostic struct {
 	// The control plane generates all correlation IDs and timestamps.
 	link       journey
+	device     *windowsDevice
 	setupTrace string
 	trace      *browserTrace
 	Times      []int `json:"timings_ms,omitempty"`
@@ -198,6 +199,7 @@ func (e diagnostic) envelope(now time.Time, uiRelease string, allUsers bool) []b
 }
 
 type diagnosticGrant struct {
+	device      *windowsDevice
 	link        journey
 	sessionHash []byte
 	expires     time.Time
@@ -321,6 +323,9 @@ func (d *diagnosticSink) send(ctx context.Context, e diagnostic) {
 		e.prepareTrace(now)
 	}
 	d.resolveJourney(ctx, &e)
+	if !d.traceEnabled("device") {
+		e.device = nil
+	}
 	// Successful performance reports emit only a transaction, never an Issue.
 	if e.Component == "installer" || (e.Reason != "completed" && e.Component != "oidc") {
 		d.deliver(ctx, e.ID, e.envelope(now, d.release, d.allUsers))
@@ -449,6 +454,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	var hash []byte
 	var link journey
+	var device *windowsDevice
 	if native {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Diagnostic ")
 		if !ok || len(token) != 43 || grant || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != "" {
@@ -464,6 +470,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 		}
 		hash = entry.sessionHash
 		link = entry.link
+		device = entry.device
 	} else {
 		user, token, err := d.account(r)
 		if err != nil {
@@ -475,6 +482,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hash = digestToken(token)
+		device = s.readDevice(r)
 		if d.allUsers && d.traceEnabled("timeline") {
 			link = journeyHints(r)
 			link.user = user.ID
@@ -533,7 +541,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	}
 	if grant {
 		token := randomToken(32)
-		d.grants[string(digestToken(token))] = diagnosticGrant{link: link, sessionHash: hash, expires: now.Add(30 * time.Minute)}
+		d.grants[string(digestToken(token))] = diagnosticGrant{link: link, device: device, sessionHash: hash, expires: now.Add(30 * time.Minute)}
 		d.mu.Unlock()
 		// A local-only login binding for matching a previous crash. It grants
 		// no access, is independent of the nonce and never enters the envelope.
@@ -542,6 +550,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.link = link
+	e.device = device
 	if session := r.Header.Get("X-BYOD-Session"); pilotUserID.MatchString(session) {
 		e.link.session = session
 	}
@@ -636,6 +645,7 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	e := diagnostic{Schema: 1, ID: strings.ReplaceAll(id, "-", ""), Component: input.Component, Stage: input.Stage, Reason: input.Reason, Version: input.Version}
+	e.device = s.readDevice(r)
 	if d.traceEnabled("timeline") {
 		e.link = journeyHints(r)
 	}
@@ -663,6 +673,9 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(429)
 		return
+	}
+	if traced && d.traceEnabled("device") {
+		w.Header().Set(deviceHeader, "1")
 	}
 	if traced && d.traceEnabled("installer") {
 		// Unknown/expired handles start a new trace without losing the event.

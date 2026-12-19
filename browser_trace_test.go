@@ -185,7 +185,7 @@ func TestPostgresTraceSettingsAndLogin(t *testing.T) {
 		t.Fatal("settings did not persist")
 	}
 	html := checkDiagnostic(t, s, httptest.NewRequest("GET", "/", nil), 200).Body.String()
-	if !strings.Contains(html, `data-traces="installer startup login exam_list exam_start crash exam_complete timeline"`) {
+	if !strings.Contains(html, `data-traces="installer startup login exam_list exam_start crash exam_complete timeline device"`) {
 		t.Fatal("incorrect settings in HTML")
 	}
 	s.DevAuth = true

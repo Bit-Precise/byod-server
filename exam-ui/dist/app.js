@@ -40,6 +40,7 @@ class ExamDiagnostics {
     traces = new Set((document.documentElement?.dataset.traces || '').split(' '));
     version = navigator.userAgent.match(/\bBYODBrowser\/(\d{2,3}\.\d{1,3}\.\d{1,6}\.\d{1,5})\b/)?.[1];
     installation = '';
+    device = '';
     visit = '';
     pendingList;
     submission;
@@ -89,6 +90,9 @@ class ExamDiagnostics {
             this.enabledWindow = true;
             this.step('bridge_ready');
             const params = new URLSearchParams(location.search);
+            if (this.tracing('device') && event.data.device?.build) {
+                this.device = this.deviceHeader(event.data.device);
+            }
             if (this.tracing('timeline')) {
                 if (typeof event.data.installation === 'string' && /^[a-f0-9]{32}$/.test(event.data.installation))
                     this.installation = event.data.installation;
@@ -114,7 +118,7 @@ class ExamDiagnostics {
         // The probe is the HTTPS module's ready receipt. Also solicit the
         // existing bridge reply independently of the iframe load callback.
         window.parent.postMessage({ channel: 'byod-browser', type: 'ready' }, 'grips://exam.cs.ac.cn');
-        window.parent.postMessage({ channel: 'byod-browser', type: 'diagnosticProbe' }, 'grips://exam.cs.ac.cn');
+        window.parent.postMessage({ channel: 'byod-browser', type: 'diagnosticProbe', device: this.traces.has('device') }, 'grips://exam.cs.ac.cn');
         // Only this first-party module. Never read arbitrary exception messages,
         // stack strings, filenames, promise rejection values or request arguments.
         window.addEventListener('error', (e) => {
@@ -142,8 +146,29 @@ class ExamDiagnostics {
             catch { /* Optional. */ }
         }
     }
+    // Only the trusted Grips parent can supply the native snapshot. Do not
+    // collect identifiers via web APIs or forward the general environment.
+    deviceHeader(native) {
+        try {
+            const { build, patch, server, arch, vendor, model, cpu, threads, ram, installed, free, power, remote, fingerprint } = native;
+            const connection = navigator.connection;
+            const bytes = new TextEncoder().encode(JSON.stringify({
+                build, patch, server, arch, vendor, model, cpu, threads, ram,
+                installed, free, power, remote, fingerprint,
+                width: window.screen?.width, height: window.screen?.height,
+                scale: Math.round(window.devicePixelRatio * 100) || undefined,
+                touch: navigator.maxTouchPoints > 0, network: connection?.effectiveType,
+            }));
+            return bytes.length <= 1024 ? btoa(String.fromCharCode(...bytes)) : '';
+        }
+        catch {
+            return '';
+        }
+    }
     correlation(session = '') {
         const headers = {};
+        if (this.tracing('device') && this.device)
+            headers['X-BYOD-Device'] = this.device;
         if (!this.tracing('timeline'))
             return headers;
         if (this.installation)

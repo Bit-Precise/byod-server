@@ -16,7 +16,7 @@ import (
 // worker. Store only the global selection, never account or exam identifiers.
 type traceSettings map[string]bool
 
-var traceGroups = [...]string{"installer", "startup", "login", "exam_list", "exam_start", "xhttp", "crash", "exam_complete", "timeline"}
+var traceGroups = [...]string{"installer", "startup", "login", "exam_list", "exam_start", "xhttp", "crash", "exam_complete", "timeline", "device"}
 
 func defaultTraces() traceSettings {
 	out := traceSettings{}

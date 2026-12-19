@@ -108,6 +108,7 @@ paths:
       security: []
       description: Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. Only opaque random installation and tab visit hints are accepted. No cookies, credentials or URLs.
       parameters:
+        - {$ref: '#/components/parameters/DeviceSnapshot'}
         - {name: X-BYOD-Installation, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         - {name: X-BYOD-Visit, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         - {name: X-BYOD-Setup, in: header, schema: {type: string, enum: ['1', '2']}}
@@ -136,6 +137,7 @@ paths:
         '202':
           description: Accepted
           headers:
+            X-BYOD-Device: {description: Installer may include device snapshots on later events, schema: {type: string, enum: ['1']}}
             X-BYOD-Setup-Trace: {description: Ephemeral trace handle for this installer process, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         '400': {description: Invalid startup event}
         '403': {description: Unexpected sender or credentials}
@@ -145,6 +147,7 @@ paths:
     post:
       operationId: issueDiagnosticGrant
       parameters:
+        - {$ref: '#/components/parameters/DeviceSnapshot'}
         - {name: X-BYOD-Installation, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         - {name: X-BYOD-Visit, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       description: Requires an eligible account, exact exam Origin and CSRF. Grant expires in 30 minutes.
@@ -171,6 +174,7 @@ paths:
     post:
       operationId: acceptBrowserDiagnostic
       parameters:
+        - {$ref: '#/components/parameters/DeviceSnapshot'}
         - {name: X-BYOD-Installation, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         - {name: X-BYOD-Visit, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         - {name: X-BYOD-Session, in: header, schema: {type: string, pattern: '^[A-Za-z0-9_-]{24}$'}}
@@ -231,6 +235,12 @@ paths:
   /openapi.yaml:
     get: {security: [], operationId: getOpenAPI, responses: {'200': {description: OpenAPI document, content: {application/yaml: {schema: {type: string}}}}}}
 components:
+  parameters:
+    DeviceSnapshot:
+      name: X-BYOD-Device
+      in: header
+      description: Base64 UTF-8 JSON Windows diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant.
+      schema: {type: string, maxLength: 1368}
   securitySchemes: {adminToken: {type: apiKey, in: header, name: X-Admin-Token}, userSession: {type: apiKey, in: cookie, name: __Host-byod_user}, browserToken: {type: http, scheme: bearer}, csrf: {type: apiKey, in: header, name: X-CSRF-Token}, diagnosticGrant: {type: apiKey, in: header, name: Authorization, description: Diagnostic followed by a space and the grant nonce}}
   schemas:
     UserTimeline:
@@ -259,7 +269,7 @@ components:
     TraceSettings:
       type: object
       additionalProperties: false
-      required: [installer, startup, login, exam_list, exam_start, xhttp, crash, exam_complete, timeline]
+      required: [installer, startup, login, exam_list, exam_start, xhttp, crash, exam_complete, timeline, device]
       properties:
         installer: {type: boolean}
         startup: {type: boolean}
@@ -270,6 +280,7 @@ components:
         crash: {type: boolean}
         exam_complete: {type: boolean}
         timeline: {type: boolean}
+        device: {type: boolean}
     BrowserDiagnostic:
       type: object
       additionalProperties: false

@@ -67,6 +67,7 @@ func (d *diagnosticSink) resolveJourney(ctx context.Context, e *diagnostic) {
 // installation, login cookie, session ID or OIDC subject leaves the service.
 func (e diagnostic) annotate(payload map[string]any) map[string]any {
 	tags := payload["tags"].(map[string]string)
+	e.device.annotate(payload, tags)
 	if id := correlationID("user", e.link.user); id != "" {
 		payload["user"] = map[string]string{"id": id}
 		tags["user.id"] = id

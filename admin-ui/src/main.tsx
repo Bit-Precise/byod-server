@@ -721,6 +721,7 @@ const traceRows: [keyof TraceSettings, string, string][] = [
   ["exam_list", "考试列表", "账号查询和列表加载"],
   ["exam_start", "开始考试", "创建考试会话、确认开始、获取票据和下发策略"],
   ["exam_complete", "交卷", "提交请求的耗时和异常，交卷结果以考试审计为准"],
+  ["device", "设备信息", "在诊断和性能记录中附加 Windows、CPU、内存、设备型号和 BYOD 硬件指纹。关闭后停止附加新数据。"],
   ["timeline", "用户行为时间线", "关联安装实例、账号与作答记录。关闭后停止关联新 Trace，保留历史记录和考试审计。"],
   ["xhttp", "XHTTP 隧道", "下载通道、首个上传包和 VLESS 响应"],
   ["crash", "浏览器崩溃", "考试诊断开始到进程或渲染器崩溃的时间"],

@@ -49,7 +49,7 @@ function shell(startup = false, initial = '?violation=background', responses = [
   const context = {window, document:{documentElement:{dataset:{startupDiagnostics:String(startup),traces}},querySelector:find,createElement:element},
     localStorage:{getItem:()=> 'private-token',removeItem(key){removed.push(key);},setItem(){}},
     performance:{now:()=>now}, navigator:{userAgent:'private-UA BYODBrowser/160.0.8195.45'},
-    location,URL,URLSearchParams,crypto,AbortController,AbortSignal,TypeError,
+    location,URL,URLSearchParams,crypto,AbortController,AbortSignal,TypeError,TextEncoder,btoa,
     setTimeout:window.setTimeout,
     async fetch(url,init) {
       const path = new URL(url,origin).pathname;
@@ -373,4 +373,30 @@ test('user correlation can be disabled independently of submission timings',asyn
   assert.equal(s.requests[0].headers['X-BYOD-Session'],undefined);
   assert.equal(s.requests[0].headers['X-BYOD-Installation'],undefined);
   assert.equal(s.requests[0].headers['X-BYOD-Visit'],undefined);
+});
+
+test('device snapshots need the trusted window and their own switch, and stay off business requests', async()=>{
+  for (const enabled of [true,false]) {
+    const s=shell(true,'',[json(auth), json([])], 'startup exam_list'+(enabled?' device':''));
+    assert.equal(s.messages.find(m=>m.type==='diagnosticProbe').device,enabled);
+    const device={build:26100,model:'示例型号',fingerprint:'b'.repeat(64),serial:'must not pass'};
+    s.handshake(true,{},bridge,{device});
+    await tick();
+    assert.equal(s.requests.length,0);
+    s.handshake(true,undefined,bridge,{processMs:123,bridgeMs:22,device});
+    await tick();
+    assert.equal(s.requests.length,2);
+    assert.equal(s.grants.length,1);
+    for (const request of [...s.requests,...s.grants]) {
+      const header=request.headers['X-BYOD-Device'];
+      assert.equal(request.headers['X-BYOD-Installation'],undefined);
+      assert.equal(request.body.includes(device.fingerprint),false);
+      if (!enabled) {assert.equal(header,undefined);continue;}
+      const value=JSON.parse(Buffer.from(header,'base64').toString());
+      assert.equal(value.build,device.build);
+      assert.equal(value.model,device.model);
+      assert.equal(value.fingerprint,device.fingerprint);
+      assert.equal(value.serial,undefined);
+    }
+  }
 });
