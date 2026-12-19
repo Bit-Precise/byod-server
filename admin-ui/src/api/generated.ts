@@ -395,7 +395,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Release-only installer lifecycle or pre-login exam shell fault. No cookies, credentials, identifiers or request metadata. */
+        /** @description Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. No cookies, credentials, client identifiers or URLs. */
         post: operations["acceptStartupDiagnostic"];
         delete?: never;
         options?: never;
@@ -1640,7 +1640,10 @@ export interface operations {
     acceptStartupDiagnostic: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-BYOD-Setup"?: "1" | "2";
+                "X-BYOD-Setup-Trace"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1657,6 +1660,8 @@ export interface operations {
                     reason: "started" | "completed" | "cancelled" | "failed" | "in_use" | "disk_full" | "invalid_package" | "access_denied" | "network" | "http_5xx" | "invalid_json" | "invalid_response" | "timeout";
                     /** @enum {string} */
                     browser_version: "160.0.8195.45";
+                    /** @description Installer v2 only. Milliseconds for elevation and worker startup, extraction, closing the previous browser, replacement, shortcuts and legacy cleanup. Aborted attempts include only the executed prefix. Total at most one hour. */
+                    timings_ms?: number[];
                 };
             };
         };
@@ -1664,6 +1669,8 @@ export interface operations {
             /** @description Accepted */
             202: {
                 headers: {
+                    /** @description Ephemeral trace handle for this installer process */
+                    "X-BYOD-Setup-Trace"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;

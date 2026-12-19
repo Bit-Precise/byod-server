@@ -29,23 +29,27 @@ type diagnosticStep struct {
 }
 
 type diagnostic struct {
-	Schema    int              `json:"schema"`
-	ID        string           `json:"event_id"`
-	Component string           `json:"component"`
-	Stage     string           `json:"stage"`
-	Reason    string           `json:"reason"`
-	Version   string           `json:"browser_version,omitempty"`
-	Build     string           `json:"build,omitempty"`
-	Status    int              `json:"http_status,omitempty"`
-	NetError  int              `json:"net_error,omitempty"`
-	Duration  string           `json:"duration_bucket,omitempty"`
-	Route     string           `json:"actual_route,omitempty"`
-	Expected  string           `json:"expected_route,omitempty"`
-	Exception string           `json:"exception_type,omitempty"`
-	Line      int              `json:"line,omitempty"`
-	Column    int              `json:"column,omitempty"`
-	Ref       string           `json:"diagnostic_ref,omitempty"`
-	Steps     []diagnosticStep `json:"steps,omitempty"`
+	// Set only by the startup handler, never by JSON for authenticated events.
+	setupTrace string
+	timings    []int
+	received   time.Time
+	Schema     int              `json:"schema"`
+	ID         string           `json:"event_id"`
+	Component  string           `json:"component"`
+	Stage      string           `json:"stage"`
+	Reason     string           `json:"reason"`
+	Version    string           `json:"browser_version,omitempty"`
+	Build      string           `json:"build,omitempty"`
+	Status     int              `json:"http_status,omitempty"`
+	NetError   int              `json:"net_error,omitempty"`
+	Duration   string           `json:"duration_bucket,omitempty"`
+	Route      string           `json:"actual_route,omitempty"`
+	Expected   string           `json:"expected_route,omitempty"`
+	Exception  string           `json:"exception_type,omitempty"`
+	Line       int              `json:"line,omitempty"`
+	Column     int              `json:"column,omitempty"`
+	Ref        string           `json:"diagnostic_ref,omitempty"`
+	Steps      []diagnosticStep `json:"steps,omitempty"`
 }
 
 var (
@@ -164,6 +168,11 @@ func (e diagnostic) envelope(now time.Time, uiRelease string, allUsers bool) []b
 			"exception_type": e.Exception, "line": e.Line, "column": e.Column},
 		"breadcrumbs": map[string]any{"values": crumbs},
 	}
+	if e.setupTrace != "" {
+		event["contexts"] = map[string]any{"trace": map[string]string{
+			"trace_id": e.setupTrace, "span_id": e.ID[:16], "op": "installer.install",
+		}}
+	}
 	var body bytes.Buffer
 	enc := json.NewEncoder(&body)
 	_ = enc.Encode(map[string]string{"event_id": e.ID, "sent_at": at})
@@ -276,10 +285,21 @@ func (s *Service) CloseDiagnostics() {
 }
 
 func (d *diagnosticSink) send(ctx context.Context, e diagnostic) {
+	now := e.received
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d.deliver(ctx, e.ID, e.envelope(now, d.release, d.allUsers))
+	if len(e.timings) > 0 {
+		// Sentry accepts only one event or transaction per envelope.
+		d.deliver(ctx, e.ID, e.installTransaction(now))
+	}
+}
+
+func (d *diagnosticSink) deliver(ctx context.Context, id string, body []byte) {
 	if time.Now().Before(d.relayAfter) {
 		return
 	}
-	body := e.envelope(time.Now(), d.release, d.allUsers)
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
 		if err != nil {
@@ -323,7 +343,7 @@ func (d *diagnosticSink) send(ctx context.Context, e diagnostic) {
 		case <-time.After(delay + time.Duration(time.Now().Nanosecond()%250)*time.Millisecond):
 		}
 	}
-	slog.Warn("browser_diagnostic_delivery_failed", "code", e.ID[:12])
+	slog.Warn("browser_diagnostic_delivery_failed", "code", id[:12])
 }
 
 func (d *diagnosticSink) limit(key string, max int, now time.Time) bool {
@@ -466,8 +486,8 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Before login, accept only fixed lifecycle signals. No general diagnostic,
-// inbound identifier, breadcrumbs, text, arbitrary version or grant is allowed.
+// Before login, accept only fixed lifecycle signals and bounded installer
+// timings. The optional correlation handle is issued by this process.
 func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request) {
 	d := s.diagnostics
 	if !d.allUsers {
@@ -489,6 +509,7 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 		Stage     string `json:"stage"`
 		Reason    string `json:"reason"`
 		Version   string `json:"browser_version"`
+		Timings   []int  `json:"timings_ms"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -496,16 +517,24 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 		w.WriteHeader(400)
 		return
 	}
+	traced := input.Component == "installer" && r.Header.Get("X-BYOD-Setup") == "2"
+	trace := r.Header.Get("X-BYOD-Setup-Trace")
+	if (!traced && (input.Timings != nil || trace != "")) ||
+		(trace != "" && !diagnosticID.MatchString(trace)) {
+		w.WriteHeader(400)
+		return
+	}
 	switch input.Component {
 	case "installer":
-		if r.Header.Get("Origin") != "" || r.Header.Get("X-BYOD-Setup") != "1" {
+		if r.Header.Get("Origin") != "" || (!traced && r.Header.Get("X-BYOD-Setup") != "1") {
 			w.WriteHeader(403)
 			return
 		}
 		failure := diagnosticEnum(input.Reason, "failed in_use disk_full invalid_package access_denied")
 		if !diagnosticEnum(input.Stage, "setup install extract close_browser replace shortcuts launch") ||
 			!(failure || (diagnosticEnum(input.Stage, "setup install") && diagnosticEnum(input.Reason, "started cancelled")) ||
-				(input.Stage == "install" && input.Reason == "completed")) {
+				(input.Stage == "install" && input.Reason == "completed")) ||
+			!validInstallTimings(input.Stage, input.Reason, input.Timings) {
 			w.WriteHeader(400)
 			return
 		}
@@ -533,11 +562,21 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 	e := diagnostic{Schema: 1, ID: strings.ReplaceAll(id, "-", ""), Component: input.Component, Stage: input.Stage, Reason: input.Reason, Version: input.Version}
 	now := time.Now()
 	d.mu.Lock()
+	d.prune(now)
 	if len(d.queue) >= cap(d.queue)/2 || !d.limit("prelogin", 180, now) {
 		d.mu.Unlock()
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(429)
 		return
+	}
+	if traced {
+		// Unknown/expired handles start a new trace without losing the event.
+		if !now.Before(d.seen["setup:"+trace]) || (input.Stage == "setup" && input.Reason == "started") {
+			trace = installID(e.ID, "trace")
+			d.seen["setup:"+trace] = now.Add(time.Hour)
+		}
+		e.setupTrace, e.timings, e.received = trace, input.Timings, now
+		w.Header().Set("X-BYOD-Setup-Trace", trace)
 	}
 	d.queue <- e
 	d.mu.Unlock()

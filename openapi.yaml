@@ -80,7 +80,10 @@ paths:
     post:
       operationId: acceptStartupDiagnostic
       security: []
-      description: Release-only installer lifecycle or pre-login exam shell fault. No cookies, credentials, identifiers or request metadata.
+      description: Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. No cookies, credentials, client identifiers or URLs.
+      parameters:
+        - {name: X-BYOD-Setup, in: header, schema: {type: string, enum: ['1', '2']}}
+        - {name: X-BYOD-Setup-Trace, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       requestBody:
         required: true
         content:
@@ -95,8 +98,17 @@ paths:
                 stage: {type: string, enum: [setup, install, extract, close_browser, replace, shortcuts, launch, account_lookup, bridge]}
                 reason: {type: string, enum: [started, completed, cancelled, failed, in_use, disk_full, invalid_package, access_denied, network, http_5xx, invalid_json, invalid_response, timeout]}
                 browser_version: {type: string, enum: ['160.0.8195.45']}
+                timings_ms:
+                  description: Installer v2 only. Milliseconds for elevation and worker startup, extraction, closing the previous browser, replacement, shortcuts and legacy cleanup. Aborted attempts include only the executed prefix. Total at most one hour.
+                  type: array
+                  minItems: 1
+                  maxItems: 6
+                  items: {type: integer, minimum: 1, maximum: 3600000}
       responses:
-        '202': {description: Accepted}
+        '202':
+          description: Accepted
+          headers:
+            X-BYOD-Setup-Trace: {description: Ephemeral trace handle for this installer process, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         '400': {description: Invalid startup event}
         '403': {description: Unexpected sender or credentials}
         '404': {description: Public diagnostics disabled}
