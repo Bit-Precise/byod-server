@@ -875,7 +875,7 @@ func examIDFromWellKnown(requestPath string) string {
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" || r.URL.Path == "/exam" || r.URL.Path == "/exam/" {
-		serveExamUIDocument(w, r, "index.html", s.diagnostics != nil && s.diagnostics.allUsers)
+		serveExamUIDocument(w, r, "index.html", s.diagnostics)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/exam-assets/") {
@@ -1222,10 +1222,10 @@ func serveAdminUI(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveExamUI(w http.ResponseWriter, r *http.Request, name string) {
-	serveExamUIDocument(w, r, name, false)
+	serveExamUIDocument(w, r, name, nil)
 }
 
-func serveExamUIDocument(w http.ResponseWriter, r *http.Request, name string, startup bool) {
+func serveExamUIDocument(w http.ResponseWriter, r *http.Request, name string, sink *diagnosticSink) {
 	if name == "" || strings.Contains(name, "..") || strings.Contains(name, "\\") {
 		name = "index.html"
 	}
@@ -1241,10 +1241,10 @@ func serveExamUIDocument(w http.ResponseWriter, r *http.Request, name string, st
 		"default-src 'self'; base-uri 'none'; object-src 'none'; "+
 			"frame-ancestors grips://exam.cs.ac.cn; connect-src 'self'; script-src 'self'; "+
 			"style-src 'self' 'unsafe-inline'; img-src 'self' data:;")
-	if startup && name == "index.html" {
+	if sink != nil && sink.allUsers && name == "index.html" {
 		if html, err := examUIDist.ReadFile("exam-ui/dist/index.html"); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = io.WriteString(w, strings.Replace(string(html), "<html ", `<html data-startup-diagnostics="true" `, 1))
+			_, _ = io.WriteString(w, strings.Replace(string(html), "<html ", `<html data-startup-diagnostics="true" data-traces="`+sink.traceNames()+`" `, 1))
 			return
 		}
 	}
@@ -1258,6 +1258,10 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.ExamStore == nil {
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database_required"})
+		return
+	}
+	if r.URL.Path == "/admin/api/trace-settings" {
+		s.traceSettingsAPI(w, r)
 		return
 	}
 	if s.globalUserAPI(w, r, actor) {

@@ -118,7 +118,7 @@ type Student = components["schemas"]["Participant"];
 type Session = components["schemas"]["Session"];
 type Event = components["schemas"]["Event"];
 type ExamAdmin = components["schemas"]["ExamAdmin"];
-type Section = "overview" | "exams" | "users" | "students" | "sessions" | "audit" | "not-found";
+type Section = "overview" | "exams" | "users" | "students" | "sessions" | "audit" | "traces" | "not-found";
 
 /**
  * The admin UI deliberately uses the browser's History API instead of adding
@@ -147,7 +147,7 @@ function parseRoute(pathname: string): AdminRoute {
     return { section: "not-found" };
   }
   if (parts.length === 1) {
-    if (["exams", "users", "students", "sessions", "audit"].includes(parts[0])) {
+    if (["exams", "users", "students", "sessions", "audit", "traces"].includes(parts[0])) {
       return { section: parts[0] as Section };
     }
   }
@@ -204,6 +204,7 @@ const navItems: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "students", label: "学生名单", icon: Users },
   { id: "sessions", label: "在线 Session", icon: Activity },
   { id: "audit", label: "审计日志", icon: FileText },
+  { id: "traces", label: "性能追踪", icon: Activity },
 ];
 
 function formatDate(value?: string | number | null) {
@@ -477,7 +478,7 @@ function App() {
   return (
     <div className="min-h-screen bg-slate-50">
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-slate-800 bg-slate-950 text-slate-300 lg:flex">
-        <SidebarNav section={section} activeSessions={activeSessions} onNavigate={openSection} onLogout={logout} />
+        <SidebarNav platformAdmin={!!user?.platform_admin} section={section} activeSessions={activeSessions} onNavigate={openSection} onLogout={logout} />
       </aside>
       <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
         <SheetContent side="left" className="w-72 border-slate-800 bg-slate-950 p-0 text-slate-300 sm:max-w-none">
@@ -485,7 +486,7 @@ function App() {
             <SheetTitle>BYOD Server 导航</SheetTitle>
             <SheetDescription>考试控制中心导航</SheetDescription>
           </SheetHeader>
-          <SidebarNav section={section} activeSessions={activeSessions} onNavigate={openSection} onLogout={logout} />
+          <SidebarNav platformAdmin={!!user?.platform_admin} section={section} activeSessions={activeSessions} onNavigate={openSection} onLogout={logout} />
         </SheetContent>
       </Sheet>
       <div className="lg:pl-64">
@@ -610,6 +611,7 @@ function App() {
           {section === "audit" && (
             <AuditPage events={events} onRefresh={() => void loadEvents()} />
           )}
+          {section === "traces" && (user?.platform_admin ? <TraceSettingsPage /> : <p>仅平台管理员可访问。</p>)}
           {section === "not-found" && (
             <PageHeading
               title="页面不存在"
@@ -686,7 +688,73 @@ function App() {
   );
 }
 
+type TraceSettings = components["schemas"]["TraceSettings"];
+const traceRows: [keyof TraceSettings, string, string][] = [
+  ["installer", "安装向导", "授权、解压、文件替换和清理"],
+  ["startup", "浏览器启动", "进程启动、原生桥接和考试入口加载"],
+  ["login", "Connect 登录", "授权等待、令牌交换和登录会话创建"],
+  ["exam_list", "考试列表", "账号查询和列表加载"],
+  ["exam_start", "开始考试", "创建考试会话、确认开始、获取票据和下发策略"],
+  ["xhttp", "XHTTP 隧道", "下载通道、首个上传包和 VLESS 响应"],
+  ["crash", "浏览器崩溃", "考试诊断开始到进程或渲染器崩溃的时间"],
+];
+
+function TraceSettingsPage() {
+  const [saved, setSaved] = useState<TraceSettings>();
+  const [draft, setDraft] = useState<TraceSettings>();
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const abort = new AbortController();
+    void api.GET("/admin/api/trace-settings", {signal: abort.signal}).then(({data, response}) => {
+      if (abort.signal.aborted) return;
+      if (!data) { setNotice(response.status === 503 ? "服务端诊断已关闭。" : "读取配置失败。"); return; }
+      setSaved(data);
+      setDraft(data);
+    }).catch(() => { if (!abort.signal.aborted) setNotice("读取配置失败，请刷新重试。"); });
+    return () => abort.abort();
+  }, []);
+  async function save() {
+    if (!draft || saving) return;
+    setSaving(true);
+    try {
+      const {data} = await api.PUT("/admin/api/trace-settings", {body:draft});
+      if (!data) throw new Error();
+      setSaved(data);
+      setDraft(data);
+      setNotice("已保存");
+    } catch { setNotice("保存失败，请重试。"); }
+    finally { setSaving(false); }
+  }
+  return (
+    <Card className="max-w-3xl">
+      <CardHeader>
+        <CardTitle>Sentry 性能追踪</CardTitle>
+        <CardDescription>开关控制全平台的 Trace 和 Span 上报。保存后服务端立即生效，浏览器重新打开考试入口时获取新配置。故障告警和考试审计独立运行。</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {draft && <div className="divide-y divide-slate-100">
+          {traceRows.map(([key, label, detail]) => (
+            <label className="flex cursor-pointer items-center justify-between gap-4 py-4" key={key}>
+              <span><span className="block text-sm font-medium">{label}</span>
+                <span className="text-sm text-slate-500">{detail}</span></span>
+              <Switch aria-label={label} checked={draft[key]} disabled={saving}
+                onCheckedChange={value => {setNotice(""); setDraft({...draft,[key]:value});}} />
+            </label>
+          ))}
+        </div>}
+        <div className="mt-3 flex items-center justify-end gap-4">
+          <span role="status" className="text-sm text-slate-600">{notice || (!draft ? "加载中…" : "")}</span>
+          <Button disabled={saving || !draft || !traceRows.some(([key]) => draft[key] !== saved?.[key])}
+            onClick={() => void save()}>{saving ? "保存中…" : "保存设置"}</Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function SidebarNav({
+  platformAdmin,
   section,
   activeSessions,
   onNavigate,
@@ -696,6 +764,7 @@ function SidebarNav({
   activeSessions: number;
   onNavigate: (section: Section) => void;
   onLogout: () => void;
+  platformAdmin: boolean;
 }) {
   return (
     <div className="flex h-full flex-col">
@@ -715,7 +784,7 @@ function SidebarNav({
           工作台
         </p>
         <nav className="space-y-1">
-          {navItems.map(({ id, label, icon: Icon }) => (
+          {navItems.filter(item => item.id !== "traces" || platformAdmin).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               onClick={() => onNavigate(id)}

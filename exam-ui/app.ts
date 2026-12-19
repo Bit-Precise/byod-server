@@ -109,6 +109,8 @@ class ExamDiagnostics {
   private pending: {id: string; body: string; created: number}[] = [];
   private current = '';
   private readonly startup = document.documentElement?.dataset.startupDiagnostics === 'true';
+  private readonly traces = new Set((document.documentElement?.dataset.traces || '').split(' '));
+  private readonly version = navigator.userAgent.match(/\bBYODBrowser\/(\d{2,3}\.\d{1,3}\.\d{1,6}\.\d{1,5})\b/)?.[1];
   private csrf = '';
   private generation = 0;
   private active = false;
@@ -152,6 +154,9 @@ class ExamDiagnostics {
       this.enabledWindow = true;
       this.step('bridge_ready');
       const params = new URLSearchParams(location.search);
+      if (!params.toString() && this.startup && this.tracing('startup')) {
+        this.traceStartup(event.data.processMs, event.data.bridgeMs);
+      }
       if (params.has('target') || params.get('action') === 'complete') this.resume();
       this.enable();
     });
@@ -173,6 +178,39 @@ class ExamDiagnostics {
     window.addEventListener('unhandledrejection', () => {
       if (this.active) this.fail('script', 'unhandled_rejection');
     });
+  }
+
+  tracing(group: string) {
+    return this.enabledWindow && this.traces.has(group);
+  }
+
+  private traceStartup(processMs: number, bridgeMs: number) {
+    // Before login no cookies, IDs, referrers or breadcrumbs are allowed.
+    if (!this.version) return;
+    const cold = Number.isInteger(processMs) && processMs > 0 && processMs <= 120000 &&
+        Number.isInteger(bridgeMs) && bridgeMs >= 0 && bridgeMs <= 120000;
+    const timings = cold ? [processMs, bridgeMs] : [Math.round(performance.now())];
+    if (timings[0] > 240000) return;
+    void fetch(this.path + '/startup', {
+      method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
+      referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(3500),
+      headers: {'Content-Type':'application/json', 'X-BYOD-Startup':'1'},
+      body: JSON.stringify({schema:1, component:'exam_ui', stage:cold ? 'startup' : 'entry',
+        reason:'completed', browser_version:this.version, timings_ms:timings}),
+    }).catch(() => {});
+  }
+
+  measure(stage: 'exam_list'|'start'|'session_create', ...points: number[]) {
+    if (!this.active || !this.tracing(stage === 'exam_list' ? 'exam_list' : 'exam_start')) return;
+    // Each operation has a fixed phase order. Never include waiting between
+    // choosing an exam and explicitly confirming the start.
+    const times = points.slice(1).map((end,i) => Math.round(end - points[i]));
+    if (times.some(ms => ms < 0 || ms > 1800000)) return;
+    try {
+      void this.post(this.path, JSON.stringify({schema:1, event_id:crypto.randomUUID().replaceAll('-', ''),
+        component:'exam_ui', stage, reason:'completed', browser_version:this.version,
+        timings_ms:times})).catch(() => {});
+    } catch { /* Optional performance data must never interrupt an exam. */ }
   }
 
   account(data: {csrf_token?: string; capabilities?: {diagnostics?: boolean}} | null) {
@@ -227,7 +265,8 @@ class ExamDiagnostics {
 
   nativeConfig() {
     if (!this.active || !this.grant || performance.now() >= this.grantUntil) return {};
-    return {diagnosticNonce: this.grant, diagnosticBinding: this.binding};
+    return {diagnosticNonce: this.grant, diagnosticBinding: this.binding,
+      traceTunnel: this.tracing('xhttp'), traceCrash: this.tracing('crash')};
   }
 
   stop() {
@@ -283,7 +322,11 @@ class ExamDiagnostics {
       }
       if (this.pending.length >= 16) return;
       const ms = detail.elapsed;
-      const version = navigator.userAgent.match(/\bBYODBrowser\/(\d{2,3}\.\d{1,3}\.\d{1,6}\.\d{1,5})\b/)?.[1];
+      const version = this.version;
+      const traceGroup = stage === 'account_lookup' || stage === 'exam_list' ? 'exam_list' :
+          ['session_create','config','session_restore','start','ticket'].includes(stage) ? 'exam_start' : '';
+      const timings_ms = traceGroup && this.tracing(traceGroup) && ms !== undefined && ms >= 0 && ms <= 1800000 ?
+          [Math.round(ms)] : undefined;
       if (!this.active) {
         if (this.startup && version && (stage === 'account_lookup' ||
             (stage === 'bridge' && reason === 'timeout'))) {
@@ -293,7 +336,7 @@ class ExamDiagnostics {
             referrerPolicy: 'no-referrer', cache: 'no-store',
             headers: {'Content-Type':'application/json','X-BYOD-Startup':'1'},
             signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(3500)]),
-            body: JSON.stringify({schema:1,component:'exam_ui',stage,reason,browser_version:version}),
+            body: JSON.stringify({schema:1,component:'exam_ui',stage,reason,browser_version:version,timings_ms}),
           }).then(async response => {
             if (response.status !== 202) return;
             const result = await response.json();
@@ -307,7 +350,7 @@ class ExamDiagnostics {
       }
       const body = JSON.stringify({
         schema: 1, event_id: id, component: 'exam_ui', stage, reason,
-        browser_version: version, http_status: detail.status,
+        browser_version: version, timings_ms, http_status: detail.status,
         duration_bucket: ms === undefined ? undefined : ms < 1000 ? 'lt_1s' :
             ms < 3000 ? '1s_3s' : ms < 10000 ? '3s_10s' : ms < 30000 ? '10s_30s' : 'ge_30s',
         diagnostic_ref: detail.ref && /^[0-9a-f]{32}$/.test(detail.ref) ? detail.ref : undefined,
@@ -881,6 +924,7 @@ async function startExam(target: URL, config: ExamConfig, sessionID: string) {
   logout.disabled = true;
   launch.disabled = true;
   status.textContent = 'Starting exam…';
+  const began = performance.now();
   try {
     const response = await controlRequest('start', new URL(`/v1/sessions/${sessionID}/start`, serviceOrigin), {
       method: 'POST', credentials: 'include',
@@ -895,7 +939,10 @@ async function startExam(target: URL, config: ExamConfig, sessionID: string) {
         diagnostics.step('start');
       else if (started)
         diagnostics.fail('start', 'invalid_response');
+      const ticketAt = performance.now();
       await activateTunnel(config, sessionID, token);
+      if (started?.state === 'active' && started.session_id === sessionID)
+        diagnostics.measure('start', began, ticketAt, performance.now());
       showReady(target, config, sessionID);
       return;
     }
@@ -909,7 +956,9 @@ async function startExam(target: URL, config: ExamConfig, sessionID: string) {
         // Older replicas may return a conflict after another start request
         // already activated the same attempt. Recover without asking the
         // student to authenticate again.
+        const ticketAt = performance.now();
         await activateTunnel(config, sessionID, token);
+        diagnostics.measure('start', began, ticketAt, performance.now());
         showReady(target, config, sessionID);
       } else if (conflict.error === 'exam_not_started') {
         diagnostics.step('start', 'waiting');
@@ -961,6 +1010,7 @@ async function bootstrap(target: URL) {
       (localStorage.getItem(storageExam) === id ? localStorage.getItem(storageSession) : null);
   const existingToken = localStorage.getItem(storageToken);
   if (!existingSession || !existingToken) {
+    const createAt = performance.now();
     const response = await controlRequest('session_create', new URL('/v1/sessions', serviceOrigin), {
       method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({exam_id: id, return_uri: returnURI(target)}),
@@ -971,6 +1021,7 @@ async function bootstrap(target: URL) {
     }
     if (!response.ok) throw new Error('exam session creation failed');
     const created = await readControlJSON('session_create', response);
+    diagnostics.measure('session_create', createAt, performance.now());
     localStorage.setItem(storageSession, created.session_id);
     localStorage.setItem(storageToken, created.browser_token);
     localStorage.setItem(storageExam, id);
@@ -1024,7 +1075,8 @@ function beginConnectLogin() {
   diagnostics.stop();
   const destination = embeddedInBrowserShell ?
       'grips://exam.cs.ac.cn/?auth=1' : `${serviceOrigin}/?auth=1`;
-  const authorizationURL = `${serviceOrigin}/auth/login?return_to=${encodeURIComponent(destination)}`;
+  const authorizationURL = `${serviceOrigin}/auth/login?return_to=${encodeURIComponent(destination)}` +
+      (diagnostics.tracing('login') ? '&trace=1' : '');
   if (embeddedInBrowserShell)
     window.top!.location.href = authorizationURL;
   else
@@ -1075,6 +1127,7 @@ function showExamChoices(exams: AvailableExam[]) {
 }
 
 async function loadAvailableExams() {
+  const began = performance.now();
   entryError.hidden = true;
   login.disabled = true;
   try {
@@ -1093,6 +1146,7 @@ async function loadAvailableExams() {
     login.hidden = true;
     status.textContent = 'Signed in';
     diagnostics.account(account);
+    const listed = performance.now();
     const response = await controlRequest('exam_list', new URL('/v1/exams/available', serviceOrigin), {credentials: 'include'});
     if (response.status === 401) {
       showEntry();
@@ -1102,6 +1156,7 @@ async function loadAvailableExams() {
     }
     if (!response.ok) throw new Error('exam list failed');
     showExamChoices(await readControlJSON('exam_list', response) as AvailableExam[]);
+    diagnostics.measure('exam_list', began, listed, performance.now());
   } catch {
     entryError.textContent = '暂无可用考试';
     entryError.hidden = false;
@@ -1122,6 +1177,7 @@ async function selectExam(exam: AvailableExam) {
   login.disabled = true;
   entryError.hidden = true;
   try {
+    const createAt = performance.now();
     const response = await controlRequest('session_create', new URL('/v1/sessions', serviceOrigin), {
       method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({exam_id: exam.id, return_uri: embeddedInBrowserShell ?
@@ -1145,6 +1201,7 @@ async function selectExam(exam: AvailableExam) {
     }
     if (!response.ok) throw new Error('exam session creation failed');
     const created = await readControlJSON('session_create', response) as {session_id: string; browser_token: string; state: string; authorization_url?: string};
+    diagnostics.measure('session_create', createAt, performance.now());
     localStorage.setItem(storageSession, created.session_id);
     localStorage.setItem(storageToken, created.browser_token);
     localStorage.setItem(storageExam, exam.id);

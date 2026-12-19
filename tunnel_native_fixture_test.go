@@ -109,6 +109,7 @@ func TestNativeXHTTPFixture(t *testing.T) {
 			protoMu.Unlock()
 			w.WriteHeader(200)
 		})
+		diag.diagnostics.allUsers = true
 		nonce = testGrant(t, diag, pilotID)
 	}
 	front.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +117,7 @@ func TestNativeXHTTPFixture(t *testing.T) {
 			switch r.URL.Path {
 			case "/":
 				http.SetCookie(w, &http.Cookie{Name: diag.loginCookieName(), Value: pilotID, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode})
-				serveExamUI(w, r, "index.html")
+				serveExamUIDocument(w, r, "index.html", diag.diagnostics)
 				return
 			case "/exam-assets/style.css":
 				serveExamUI(w, r, "style.css")
@@ -134,7 +135,7 @@ func TestNativeXHTTPFixture(t *testing.T) {
 					http.Error(w, "student@example.org /private?token=secret", 503)
 				}
 				return
-			case diagnosticPath, diagnosticPath + "/grant":
+			case diagnosticPath, diagnosticPath + "/grant", diagnosticPath + "/startup":
 				received.Add(1)
 				rec := httptest.NewRecorder()
 				diag.ServeHTTP(rec, r)

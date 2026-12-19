@@ -21,7 +21,7 @@ const session = 'private-session';
 const ticket = 'eeeeeeee-aaaa-bbbb-cccc-dddddddddddd';
 const target = new URL(origin+'/private-id');
 
-function shell(startup = false, initial = '?violation=background', responses = []) {
+function shell(startup = false, initial = '?violation=background', responses = [], traces = '') {
   const elements = new Map(), timers = new Map(), listeners = new Map();
   const business = [], deliveries = [], requests = [], grants = [], messages = [];
   const removed = [], logouts = [];
@@ -46,7 +46,7 @@ function shell(startup = false, initial = '?violation=background', responses = [
   };
   let now = 0;
   const events = [], queue = [...responses];
-  const context = {window, document:{documentElement:{dataset:{startupDiagnostics:String(startup)}},querySelector:find,createElement:element},
+  const context = {window, document:{documentElement:{dataset:{startupDiagnostics:String(startup),traces}},querySelector:find,createElement:element},
     localStorage:{getItem:()=> 'private-token',removeItem(key){removed.push(key);},setItem(){}},
     performance:{now:()=>now}, navigator:{userAgent:'private-UA BYODBrowser/160.0.8195.45'},
     location,URL,URLSearchParams,crypto,AbortController,AbortSignal,TypeError,
@@ -79,9 +79,9 @@ function shell(startup = false, initial = '?violation=background', responses = [
   function emit(type,data) {
     for (const fn of listeners.get(type) || []) fn(data);
   }
-  function handshake(enabled=true,source=parent,from=bridge) {
+  function handshake(enabled=true,source=parent,from=bridge,timing={}) {
     for (const type of ['diagnosticCapability','ready']) emit('message',
-      {source,origin:from,data:{channel:'byod-browser',type,enabled}});
+      {source,origin:from,data:{channel:'byod-browser',type,enabled,...timing}});
   }
   function enable() {handshake();api.diagnostics.account(auth);}
   async function run(ms) {
@@ -288,4 +288,40 @@ test('public mode admits only fixed pre-login failures in supported windows',asy
       assert.equal(s.find('#diagnostic-state').textContent,'诊断服务已接收');
     }
   }
+});
+
+test('startup, login capability, list and start use only fixed measurements',async()=>{
+  const s=shell(true,'',[json(auth),json([])],'startup login exam_list exam_start xhttp crash');
+  s.handshake(true,undefined,bridge,{processMs:900,bridgeMs:200});
+  await tick();
+  assert.deepEqual(s.events.map(e=>e.stage),['startup','exam_list']);
+  assert.deepEqual(s.events[0].timings_ms,[900,200]);
+  assert.equal(s.requests[0].credentials,'omit');
+  assert.equal(s.requests[0].referrerPolicy,'no-referrer');
+  assert.equal(s.events[0].event_id,undefined);
+  assert.equal(s.diagnostics.tracing('login'),true);
+  assert.equal(s.diagnostics.nativeConfig().traceTunnel,true);
+  assert.equal(s.diagnostics.nativeConfig().traceCrash,true);
+  s.queue.push(json({state:'active',session_id:session}),json({ticket,protocol:'vless',endpoint_id:'private-id'}));
+  await s.startExam(target,config,session);
+  assert.equal(s.events.at(-1).stage,'start');
+  assert.equal(s.events.at(-1).timings_ms.length,2);
+  for(const e of s.events)assert.doesNotMatch(JSON.stringify(e),/private|csrf|https:|ticket|email|eeeeeeee/);
+  assert.equal(s.find('#diagnostic').hidden,true);
+});
+
+test('opt out and individual switches suppress successful timings without suppressing errors',async()=>{
+  const s=shell(true,'',[json(auth),json([])],'xhttp');
+  s.handshake(false);
+  await tick();
+  assert.equal(s.events.length,0);
+  s.handshake();
+  await tick();
+  assert.equal(s.diagnostics.nativeConfig().traceTunnel,true);
+  assert.equal(s.diagnostics.nativeConfig().traceCrash,false);
+  s.diagnostics.measure('start',0,100,200);
+  s.diagnostics.fail('start','network',{elapsed:75});
+  await tick();
+  assert.equal(s.events.length,1);
+  assert.equal(s.events[0].timings_ms,undefined);
 });

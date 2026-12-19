@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,8 +30,11 @@ type diagnosticStep struct {
 }
 
 type diagnostic struct {
-	// Set only by the startup handler, never by JSON for authenticated events.
+	// The control plane generates all correlation IDs and timestamps.
 	setupTrace string
+	trace      *browserTrace
+	Times      []int `json:"timings_ms,omitempty"`
+	Age        int   `json:"age_seconds,omitempty"`
 	timings    []int
 	received   time.Time
 	Schema     int              `json:"schema"`
@@ -69,7 +73,7 @@ const nativeStages = "policy fullscreen navigation renderer audit startup"
 const transportStages = "xhttp_download xhttp_first_packet xhttp_upload vless_response"
 
 func (e diagnostic) valid(native bool) bool {
-	if e.Schema != 1 || !diagnosticID.MatchString(e.ID) || len(e.Steps) > 12 ||
+	if !e.validTrace() || e.Schema != 1 || !diagnosticID.MatchString(e.ID) || len(e.Steps) > 12 ||
 		(e.Ref != "" && !diagnosticID.MatchString(e.Ref)) ||
 		(e.Version != "" && !browserVersion.MatchString(e.Version)) ||
 		(e.Build != "" && !buildID.MatchString(e.Build)) ||
@@ -89,6 +93,13 @@ func (e diagnostic) valid(native bool) bool {
 			return false
 		}
 		prev = b.Elapsed
+	}
+	if e.Reason == "completed" {
+		if e.Status != 0 || e.NetError != 0 || e.Exception != "" || e.Ref != "" {
+			return false
+		}
+		return (native && e.Component == "network" && e.Stage == "vless_response") ||
+			(!native && e.Component == "exam_ui" && diagnosticEnum(e.Stage, "exam_list session_create start"))
 	}
 	switch e.Component {
 	case "exam_ui":
@@ -168,6 +179,10 @@ func (e diagnostic) envelope(now time.Time, uiRelease string, allUsers bool) []b
 			"exception_type": e.Exception, "line": e.Line, "column": e.Column},
 		"breadcrumbs": map[string]any{"values": crumbs},
 	}
+	if e.trace != nil {
+		event["contexts"] = map[string]any{"trace": e.traceContext()}
+		event["timestamp"] = e.trace.end.UTC()
+	}
 	if e.setupTrace != "" {
 		event["contexts"] = map[string]any{"trace": map[string]string{
 			"trace_id": e.setupTrace, "span_id": e.ID[:16], "op": "installer.install",
@@ -192,6 +207,8 @@ type diagnosticWindow struct {
 }
 
 type diagnosticSink struct {
+	selection              atomic.Pointer[traceSettings]
+	settingsMu             sync.Mutex
 	endpoint, key, release string
 	allUsers               bool
 	allowed                map[string]bool
@@ -250,6 +267,9 @@ func (s *Service) enableDiagnostics(dsn, users string, all bool) error {
 			return err == nil && (all || allowed[id])
 		},
 	}
+	if err := s.loadTraceSettings(d); err != nil {
+		return err
+	}
 	d.start()
 	s.diagnostics = d
 	return nil
@@ -289,7 +309,24 @@ func (d *diagnosticSink) send(ctx context.Context, e diagnostic) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	d.deliver(ctx, e.ID, e.envelope(now, d.release, d.allUsers))
+	if e.Component == "installer" && !d.traceEnabled("installer") {
+		e.setupTrace = ""
+		e.timings = nil
+	}
+	if len(e.Times) > 0 && d.traceEnabled(e.plan().group) {
+		e.prepareTrace(now)
+	}
+	// Successful performance reports emit only a transaction, never an Issue.
+	if e.Component == "installer" || (e.Reason != "completed" && e.Component != "oidc") {
+		d.deliver(ctx, e.ID, e.envelope(now, d.release, d.allUsers))
+	}
+	if e.trace != nil {
+		env := "diagnostic-pilot"
+		if d.allUsers {
+			env = "production"
+		}
+		d.deliver(ctx, e.ID, e.transaction(d.release, env))
+	}
 	if len(e.timings) > 0 {
 		// Sentry accepts only one event or transaction per envelope.
 		d.deliver(ctx, e.ID, e.installTransaction(now))
@@ -458,7 +495,21 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	if d.allUsers {
 		projectLimit = 1800
 	}
-	if !d.limit(string(hash), 20, now) || !d.limit("project", projectLimit, now) {
+	limitKey, projectKey := string(hash), "project"
+	if e.Reason == "completed" {
+		if !d.traceEnabled(e.plan().group) {
+			d.mu.Unlock()
+			w.WriteHeader(202)
+			return
+		}
+		limitKey, projectKey = "trace:"+limitKey, "trace_project"
+		if len(d.queue) >= cap(d.queue)/2 {
+			d.mu.Unlock()
+			w.WriteHeader(429)
+			return
+		}
+	}
+	if !d.limit(limitKey, 20, now) || !d.limit(projectKey, projectLimit, now) {
 		d.mu.Unlock()
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(429)
@@ -474,6 +525,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, 200, map[string]string{"nonce": token, "binding": fmt.Sprintf("%x", binding[:16])})
 		return
 	}
+	e.received = now
 	select {
 	case d.queue <- e:
 		d.seen[e.ID] = now.Add(5 * time.Minute)
@@ -486,8 +538,8 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Before login, accept only fixed lifecycle signals and bounded installer
-// timings. The optional correlation handle is issued by this process.
+// Before login, accept only fixed lifecycle signals and bounded launch or
+// installer timings. The optional correlation handle is issued by this process.
 func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request) {
 	d := s.diagnostics
 	if !d.allUsers {
@@ -519,7 +571,8 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 	}
 	traced := input.Component == "installer" && r.Header.Get("X-BYOD-Setup") == "2"
 	trace := r.Header.Get("X-BYOD-Setup-Trace")
-	if (!traced && (input.Timings != nil || trace != "")) ||
+	uiTrace := input.Component == "exam_ui" && input.Timings != nil
+	if (!traced && !uiTrace && input.Timings != nil) || (!traced && trace != "") ||
 		(trace != "" && !diagnosticID.MatchString(trace)) {
 		w.WriteHeader(400)
 		return
@@ -543,6 +596,9 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 			w.WriteHeader(403)
 			return
 		}
+		if uiTrace && input.Reason == "completed" && diagnosticEnum(input.Stage, "startup entry") {
+			break
+		}
 		if !(input.Stage == "account_lookup" && diagnosticEnum(input.Reason, "network http_5xx invalid_json invalid_response timeout") ||
 			input.Stage == "bridge" && input.Reason == "timeout") {
 			w.WriteHeader(400)
@@ -561,15 +617,31 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 	}
 	e := diagnostic{Schema: 1, ID: strings.ReplaceAll(id, "-", ""), Component: input.Component, Stage: input.Stage, Reason: input.Reason, Version: input.Version}
 	now := time.Now()
+	limitKey, maxPerMinute := "prelogin", 180
+	if uiTrace {
+		e.Times = input.Timings
+		if !e.validTrace() {
+			w.WriteHeader(400)
+			return
+		}
+		e.received = now
+		if e.Reason == "completed" {
+			if !d.traceEnabled("startup") {
+				w.WriteHeader(202)
+				return
+			}
+			limitKey, maxPerMinute = "entry_trace", 1800
+		}
+	}
 	d.mu.Lock()
 	d.prune(now)
-	if len(d.queue) >= cap(d.queue)/2 || !d.limit("prelogin", 180, now) {
+	if len(d.queue) >= cap(d.queue)/2 || !d.limit(limitKey, maxPerMinute, now) {
 		d.mu.Unlock()
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(429)
 		return
 	}
-	if traced {
+	if traced && d.traceEnabled("installer") {
 		// Unknown/expired handles start a new trace without losing the event.
 		if !now.Before(d.seen["setup:"+trace]) || (input.Stage == "setup" && input.Reason == "started") {
 			trace = installID(e.ID, "trace")

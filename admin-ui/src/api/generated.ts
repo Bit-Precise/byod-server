@@ -68,6 +68,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/api/trace-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTraceSettings"];
+        put: operations["setTraceSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/api/exams": {
         parameters: {
             query?: never;
@@ -634,6 +650,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        TraceSettings: {
+            installer: boolean;
+            startup: boolean;
+            login: boolean;
+            exam_list: boolean;
+            exam_start: boolean;
+            xhttp: boolean;
+            crash: boolean;
+        };
         BrowserDiagnostic: {
             /** @enum {integer} */
             schema: 1;
@@ -642,8 +667,12 @@ export interface components {
             component: "exam_ui" | "browser" | "network";
             /** @enum {string} */
             stage: "account_lookup" | "exam_list" | "session_create" | "config" | "session_restore" | "start" | "ticket" | "heartbeat" | "complete" | "bridge" | "script" | "policy" | "fullscreen" | "navigation" | "renderer" | "audit" | "startup" | "xhttp_download" | "xhttp_first_packet" | "xhttp_upload" | "vless_response";
+            /** @description Fixed phase durations. Network success reports three overlapping milestones measured from connect. */
+            timings_ms?: number[];
+            /** @description Previous process crash only */
+            age_seconds?: number;
             /** @enum {string} */
-            reason: "network" | "http_5xx" | "unexpected_http" | "invalid_json" | "invalid_response" | "invalid_config" | "invalid_ticket" | "unavailable" | "timeout" | "outcome_unknown" | "exception" | "unhandled_rejection" | "invalid_tunnel_hosts" | "invalid_origins" | "invalid_audit" | "fullscreen_failed" | "lock_failed" | "restore_loop" | "crash" | "oom" | "delivery_failed" | "previous_crash" | "http_error" | "early_close";
+            reason: "completed" | "network" | "http_5xx" | "unexpected_http" | "invalid_json" | "invalid_response" | "invalid_config" | "invalid_ticket" | "unavailable" | "timeout" | "outcome_unknown" | "exception" | "unhandled_rejection" | "invalid_tunnel_hosts" | "invalid_origins" | "invalid_audit" | "fullscreen_failed" | "lock_failed" | "restore_loop" | "crash" | "oom" | "delivery_failed" | "previous_crash" | "http_error" | "early_close";
             browser_version?: string;
             build?: string;
             http_status?: number;
@@ -996,6 +1025,85 @@ export interface operations {
             302: {
                 headers: {
                     Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getTraceSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Platform trace switches */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceSettings"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Diagnostics disabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    setTraceSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TraceSettings"];
+            };
+        };
+        responses: {
+            /** @description Saved switches */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceSettings"];
+                };
+            };
+            /** @description Invalid selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator and valid CSRF required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Diagnostics disabled */
+            503: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -1655,12 +1763,12 @@ export interface operations {
                     /** @enum {string} */
                     component: "installer" | "exam_ui";
                     /** @enum {string} */
-                    stage: "setup" | "install" | "extract" | "close_browser" | "replace" | "shortcuts" | "launch" | "account_lookup" | "bridge";
+                    stage: "setup" | "install" | "extract" | "close_browser" | "replace" | "shortcuts" | "launch" | "account_lookup" | "bridge" | "startup" | "entry";
                     /** @enum {string} */
                     reason: "started" | "completed" | "cancelled" | "failed" | "in_use" | "disk_full" | "invalid_package" | "access_denied" | "network" | "http_5xx" | "invalid_json" | "invalid_response" | "timeout";
                     /** @enum {string} */
                     browser_version: "160.0.8195.45";
-                    /** @description Installer v2 only. Milliseconds for elevation and worker startup, extraction, closing the previous browser, replacement, shortcuts and legacy cleanup. Aborted attempts include only the executed prefix. Total at most one hour. */
+                    /** @description UI startup reports process and bridge durations, entry reports shell load. Installer v2 reports milliseconds for elevation and worker startup, extraction, closing the previous browser, replacement, shortcuts and legacy cleanup. Aborted attempts include only the executed prefix. Total at most one hour. */
                     timings_ms?: number[];
                 };
             };

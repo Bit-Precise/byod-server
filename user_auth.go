@@ -143,10 +143,15 @@ func (s *Service) beginUserLogin(w http.ResponseWriter, r *http.Request) {
 			!strings.Contains(requestedDestination, "://")) {
 		destination = requestedDestination
 	}
+	var traceStarted *time.Time
+	if isGripsExamUIReturnURI(destination) && r.URL.Query().Get("trace") == "1" && s.diagnostics.traceEnabled("login") && s.diagnostics.allUsers {
+		t := time.Now()
+		traceStarted = &t
+	}
 	state, binding, verifier, nonce := "user-"+randomToken(24), randomToken(32), pkceVerifier(), randomToken(24)
 	_, err := s.ExamStore.db.ExecContext(r.Context(), `DELETE FROM byod_login_states WHERE expires_at<now()`)
 	if err == nil {
-		_, err = s.ExamStore.db.ExecContext(r.Context(), `INSERT INTO byod_login_states(state_hash,binding_hash,verifier,nonce,destination,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, digestToken(state), digestToken(binding), verifier, nonce, destination, time.Now().Add(10*time.Minute))
+		_, err = s.ExamStore.db.ExecContext(r.Context(), `INSERT INTO byod_login_states(state_hash,binding_hash,verifier,nonce,destination,expires_at,trace_started_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, digestToken(state), digestToken(binding), verifier, nonce, destination, time.Now().Add(10*time.Minute), traceStarted)
 	}
 	if err != nil {
 		s.writeJSON(w, 503, map[string]string{"error": "login_unavailable"})
@@ -223,17 +228,24 @@ func (s *Service) finishUserLogin(w http.ResponseWriter, r *http.Request, state,
 		return true
 	}
 	var verifier, nonce, destination string
-	err = s.ExamStore.db.QueryRowContext(r.Context(), `DELETE FROM byod_login_states WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING verifier,nonce,destination`, digestToken(state), digestToken(cookie.Value)).Scan(&verifier, &nonce, &destination)
+	var traceStarted *time.Time
+	err = s.ExamStore.db.QueryRowContext(r.Context(), `DELETE FROM byod_login_states WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING verifier,nonce,destination,trace_started_at`, digestToken(state), digestToken(cookie.Value)).Scan(&verifier, &nonce, &destination, &traceStarted)
 	if err != nil {
 		fail("oidc.state_mismatch")
 		return true
 	}
 	s.setUserCookie(w, s.stateCookieName(), "", -1)
 	identity, err := s.identityFromCode(r.Context(), code, verifier, nonce)
+	exchanged := time.Now()
+	result := "exchange_failed"
+	if traceStarted != nil {
+		defer func() { s.traceLogin(*traceStarted, started, exchanged, result) }()
+	}
 	if err != nil {
 		fail("oidc.exchange_failed")
 		return true
 	}
+	result = "session_failed"
 	u, err := s.ExamStore.ResolveIdentity(r.Context(), identity)
 	if err != nil {
 		s.userError(w, err)
@@ -249,6 +261,7 @@ func (s *Service) finishUserLogin(w http.ResponseWriter, r *http.Request, state,
 		s.userError(w, err)
 		return true
 	}
+	result = "completed"
 	s.countOperation("oidc.ok", started)
 	s.setUserCookie(w, s.loginCookieName(), token, 43200)
 	// All authenticated identities can land on the same control-center shell;

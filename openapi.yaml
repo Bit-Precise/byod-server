@@ -18,6 +18,22 @@ paths:
           description: Redirect to the configured OIDC authorization endpoint
           headers:
             Location: {schema: {type: string, format: uri}}
+  /admin/api/trace-settings:
+    get:
+      operationId: getTraceSettings
+      responses:
+        '200': {description: Platform trace switches, content: {application/json: {schema: {$ref: '#/components/schemas/TraceSettings'}}}}
+        '403': {description: Platform administrator required}
+        '503': {description: Diagnostics disabled}
+    put:
+      operationId: setTraceSettings
+      security: [{userSession: [], csrf: []}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TraceSettings'}}}}
+      responses:
+        '200': {description: Saved switches, content: {application/json: {schema: {$ref: '#/components/schemas/TraceSettings'}}}}
+        '400': {description: Invalid selection}
+        '403': {description: Platform administrator and valid CSRF required}
+        '503': {description: Diagnostics disabled}
   /admin/api/exams:
     get: {operationId: listExams, responses: {'200': {description: Exams, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Exam'}}}}}}}
     post: {operationId: createExam, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ExamInput'}}}}, responses: {'201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Exam'}}}}}}
@@ -95,15 +111,15 @@ paths:
               properties:
                 schema: {type: integer, enum: [1]}
                 component: {type: string, enum: [installer, exam_ui]}
-                stage: {type: string, enum: [setup, install, extract, close_browser, replace, shortcuts, launch, account_lookup, bridge]}
+                stage: {type: string, enum: [setup, install, extract, close_browser, replace, shortcuts, launch, account_lookup, bridge, startup, entry]}
                 reason: {type: string, enum: [started, completed, cancelled, failed, in_use, disk_full, invalid_package, access_denied, network, http_5xx, invalid_json, invalid_response, timeout]}
                 browser_version: {type: string, enum: ['160.0.8195.45']}
                 timings_ms:
-                  description: Installer v2 only. Milliseconds for elevation and worker startup, extraction, closing the previous browser, replacement, shortcuts and legacy cleanup. Aborted attempts include only the executed prefix. Total at most one hour.
+                  description: UI startup reports process and bridge durations, entry reports shell load. Installer v2 reports milliseconds for elevation and worker startup, extraction, closing the previous browser, replacement, shortcuts and legacy cleanup. Aborted attempts include only the executed prefix. Total at most one hour.
                   type: array
                   minItems: 1
                   maxItems: 6
-                  items: {type: integer, minimum: 1, maximum: 3600000}
+                  items: {type: integer, minimum: 0, maximum: 3600000}
       responses:
         '202':
           description: Accepted
@@ -198,6 +214,18 @@ paths:
 components:
   securitySchemes: {adminToken: {type: apiKey, in: header, name: X-Admin-Token}, userSession: {type: apiKey, in: cookie, name: __Host-byod_user}, browserToken: {type: http, scheme: bearer}, csrf: {type: apiKey, in: header, name: X-CSRF-Token}, diagnosticGrant: {type: apiKey, in: header, name: Authorization, description: Diagnostic followed by a space and the grant nonce}}
   schemas:
+    TraceSettings:
+      type: object
+      additionalProperties: false
+      required: [installer, startup, login, exam_list, exam_start, xhttp, crash]
+      properties:
+        installer: {type: boolean}
+        startup: {type: boolean}
+        login: {type: boolean}
+        exam_list: {type: boolean}
+        exam_start: {type: boolean}
+        xhttp: {type: boolean}
+        crash: {type: boolean}
     BrowserDiagnostic:
       type: object
       additionalProperties: false
@@ -207,7 +235,14 @@ components:
         event_id: {type: string, pattern: '^[0-9a-f]{32}$'}
         component: {type: string, enum: [exam_ui, browser, network]}
         stage: {type: string, enum: [account_lookup, exam_list, session_create, config, session_restore, start, ticket, heartbeat, complete, bridge, script, policy, fullscreen, navigation, renderer, audit, startup, xhttp_download, xhttp_first_packet, xhttp_upload, vless_response]}
-        reason: {type: string, enum: [network, http_5xx, unexpected_http, invalid_json, invalid_response, invalid_config, invalid_ticket, unavailable, timeout, outcome_unknown, exception, unhandled_rejection, invalid_tunnel_hosts, invalid_origins, invalid_audit, fullscreen_failed, lock_failed, restore_loop, crash, oom, delivery_failed, previous_crash, http_error, early_close]}
+        timings_ms:
+          description: Fixed phase durations. Network success reports three overlapping milestones measured from connect.
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: {type: integer, minimum: 0, maximum: 1800000}
+        age_seconds: {type: integer, minimum: 0, maximum: 1800, description: Previous process crash only}
+        reason: {type: string, enum: [completed, network, http_5xx, unexpected_http, invalid_json, invalid_response, invalid_config, invalid_ticket, unavailable, timeout, outcome_unknown, exception, unhandled_rejection, invalid_tunnel_hosts, invalid_origins, invalid_audit, fullscreen_failed, lock_failed, restore_loop, crash, oom, delivery_failed, previous_crash, http_error, early_close]}
         browser_version: {type: string, pattern: '^[0-9]{2,3}[.][0-9]{1,3}[.][0-9]{1,6}[.][0-9]{1,5}$'}
         build: {type: string, pattern: '^[0-9a-f]{12}$'}
         http_status: {type: integer, minimum: 100, maximum: 599}

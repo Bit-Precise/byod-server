@@ -31,9 +31,12 @@ CREATE TABLE IF NOT EXISTS byod_exam_admins(
  PRIMARY KEY(exam_id,user_id));
 CREATE TABLE IF NOT EXISTS byod_user_sessions(
  token_hash BYTEA PRIMARY KEY, user_id TEXT NOT NULL REFERENCES byod_users(id), expires_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE IF NOT EXISTS byod_trace_settings(
+ singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK(singleton), settings JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS byod_login_states(
  state_hash BYTEA PRIMARY KEY, binding_hash BYTEA NOT NULL, verifier TEXT NOT NULL, nonce TEXT NOT NULL,
  destination TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL);
+ALTER TABLE byod_login_states ADD COLUMN IF NOT EXISTS trace_started_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS byod_user_audit(
  id BIGSERIAL PRIMARY KEY, actor_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES byod_users(id),
  action TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', occurred_at TIMESTAMPTZ NOT NULL DEFAULT now());
