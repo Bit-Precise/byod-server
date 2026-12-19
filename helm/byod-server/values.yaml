@@ -1,4 +1,10 @@
 replicaCount: 1
+# Control plane only. Secret contains dsn, plus user-ids in pilot mode.
+diagnostics:
+  allUsers: false
+  metrics: false
+  enabled: false
+  existingSecret: ""
 image:
   repository: ghcr.io/bit-precise/byod-server
   tag: 0.6.0

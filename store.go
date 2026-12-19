@@ -123,6 +123,7 @@ CREATE INDEX IF NOT EXISTS byod_sessions_exam_created_idx ON byod_sessions(exam_
 ALTER TABLE byod_sessions ADD COLUMN IF NOT EXISTS browser_token_hash BYTEA NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS byod_sessions_token_hash_idx ON byod_sessions(browser_token_hash);
 CREATE INDEX IF NOT EXISTS byod_events_session_occurred_idx ON byod_events(session_id,occurred_at);
+ALTER TABLE byod_events ADD COLUMN IF NOT EXISTS audit JSONB;
 CREATE INDEX IF NOT EXISTS byod_tunnel_tickets_session_idx ON byod_tunnel_tickets(session_id,expires_at);
 ALTER TABLE byod_exams ADD COLUMN IF NOT EXISTS exam_code CHAR(8);ALTER TABLE byod_exams ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'draft';ALTER TABLE byod_exams ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ;ALTER TABLE byod_exams ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;ALTER TABLE byod_sessions ADD COLUMN IF NOT EXISTS attempt_id TEXT NOT NULL DEFAULT '';ALTER TABLE byod_sessions ADD COLUMN IF NOT EXISTS browser_session_id TEXT NOT NULL DEFAULT '';ALTER TABLE byod_events ADD COLUMN IF NOT EXISTS attempt_id TEXT NOT NULL DEFAULT '';ALTER TABLE byod_events ADD COLUMN IF NOT EXISTS browser_session_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE byod_exams ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
@@ -872,7 +873,7 @@ func (s *PostgresStore) GetSession(ctx context.Context, id string) (*StoredSessi
 	return &x, nil
 }
 func (s *PostgresStore) ListEvents(ctx context.Context, id string) ([]ExamEvent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,attempt_id,browser_session_id,type,severity,details,EXTRACT(EPOCH FROM occurred_at)::bigint FROM byod_events WHERE session_id=$1 ORDER BY occurred_at`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,attempt_id,browser_session_id,type,severity,details,EXTRACT(EPOCH FROM occurred_at)::bigint,audit FROM byod_events WHERE session_id=$1 ORDER BY occurred_at, audit->>'observed_at_ms', id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -883,7 +884,7 @@ func (s *PostgresStore) ListAllEvents(ctx context.Context, n int) ([]ExamEvent, 
 	if n <= 0 || n > 1000 {
 		n = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,attempt_id,browser_session_id,type,severity,details,EXTRACT(EPOCH FROM occurred_at)::bigint FROM byod_events ORDER BY occurred_at DESC LIMIT $1`, n)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,attempt_id,browser_session_id,type,severity,details,EXTRACT(EPOCH FROM occurred_at)::bigint,audit FROM byod_events ORDER BY occurred_at DESC, audit->>'observed_at_ms' DESC, id DESC LIMIT $1`, n)
 	if err != nil {
 		return nil, err
 	}
@@ -894,16 +895,23 @@ func (s *PostgresStore) ListAllEvents(ctx context.Context, n int) ([]ExamEvent, 
 type eventRows interface {
 	Next() bool
 	Scan(...any) error
+	Err() error
 }
 
 func scanEvents(rows eventRows) ([]ExamEvent, error) {
 	var out []ExamEvent
 	for rows.Next() {
 		var x ExamEvent
-		if err := rows.Scan(&x.ID, &x.SessionID, &x.AttemptID, &x.BrowserSessionID, &x.Type, &x.Severity, &x.Details, &x.OccurredAt); err != nil {
+		var audit []byte
+		if err := rows.Scan(&x.ID, &x.SessionID, &x.AttemptID, &x.BrowserSessionID, &x.Type, &x.Severity, &x.Details, &x.OccurredAt, &audit); err != nil {
 			return nil, err
+		}
+		if len(audit) > 0 {
+			if err := json.Unmarshal(audit, &x.Audit); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, x)
 	}
-	return out, nil
+	return out, rows.Err()
 }

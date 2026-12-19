@@ -18,6 +18,8 @@ type requestLogWriter struct {
 	status      int
 	bytes       int
 	wroteHeader bool
+	diagnostic  bool
+	ref         string
 }
 
 func (w *requestLogWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -27,6 +29,13 @@ func (w *requestLogWriter) WriteHeader(status int) {
 		return
 	}
 	w.status = status
+	if w.diagnostic && status >= 400 {
+		// Caller-supplied request IDs are not safe to propagate to diagnostics.
+		if id, err := newExamUUID(); err == nil {
+			w.ref = strings.ReplaceAll(id, "-", "")
+			w.Header().Set("X-BYOD-Diagnostic-Ref", w.ref)
+		}
+	}
 	w.wroteHeader = true
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -111,6 +120,9 @@ func logHTTPRequest(r *http.Request, writer *requestLogWriter, started time.Time
 	}
 	if examID != "" {
 		attrs = append(attrs, "exam_id", examID)
+	}
+	if writer.ref != "" {
+		attrs = append(attrs, "diagnostic_ref", writer.ref)
 	}
 	if sessionID != "" {
 		attrs = append(attrs, "session_id", sessionID)

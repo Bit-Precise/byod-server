@@ -21,6 +21,11 @@ const xhttpPath = "/v1/xhttp/"
 const xhttpMaxPost = 1_000_000 // Xray's default scMaxEachPostBytes.
 const xhttpMaxBuffered = 64 << 20
 
+var (
+	errXHTTPSequence = errors.New("conflicting or out-of-window sequence")
+	errXHTTPCapacity = errors.New("upload queue full")
+)
+
 type xhttpState struct {
 	mu       sync.Mutex
 	sessions map[string]*xhttpSession
@@ -108,14 +113,17 @@ func (x *xhttpSession) push(seq uint64, payload []byte) error {
 		if bytes.Equal(old, payload) {
 			return nil
 		}
-		return errors.New("conflicting sequence")
+		return errXHTTPSequence
 	}
-	if seq-x.next > 32 || len(x.packets) >= 32 || x.buffered+len(payload) > 2<<20 {
-		return errors.New("upload queue full")
+	if seq-x.next > 32 {
+		return errXHTTPSequence
+	}
+	if len(x.packets) >= 32 || x.buffered+len(payload) > 2<<20 {
+		return errXHTTPCapacity
 	}
 	if x.state.buffered.Add(int64(len(payload))) > xhttpMaxBuffered {
 		x.state.buffered.Add(-int64(len(payload)))
-		return errors.New("global upload queue full")
+		return errXHTTPCapacity
 	}
 	x.packets[seq] = payload
 	x.buffered += len(payload)
@@ -175,6 +183,7 @@ func (s *Service) CloseTunnels() {
 }
 
 func (s *Service) serveXHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Padding", strings.Repeat("X", 128))
@@ -207,6 +216,7 @@ func (s *Service) serveXHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		seq, err = strconv.ParseUint(parts[1], 10, 64)
 		if err != nil {
+			s.countOperation("xhttp.sequence", started)
 			http.Error(w, "invalid sequence", 400)
 			return
 		}
@@ -222,15 +232,25 @@ func (s *Service) serveXHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	x := s.xhttpSession(strings.ToLower(parts[0]))
 	if x == nil {
+		s.countOperation("xhttp.capacity", started)
 		http.Error(w, "tunnel capacity exceeded", 503)
 		return
 	}
 	if isPost {
 		if err := x.push(seq, payload); err != nil {
 			x.close()
+			switch err {
+			case errXHTTPSequence:
+				s.countOperation("xhttp.sequence", started)
+			case errXHTTPCapacity:
+				s.countOperation("xhttp.capacity", started)
+			default:
+				s.countOperation("xhttp.upload_rejected", started)
+			}
 			http.Error(w, "upload rejected", 409)
 			return
 		}
+		s.countOperation("xhttp.upload_ok", started)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -239,6 +259,7 @@ func (s *Service) serveXHTTP(w http.ResponseWriter, r *http.Request) {
 	x.getAttached = true
 	x.mu.Unlock()
 	if duplicate {
+		s.countOperation("xhttp.duplicate", started)
 		http.Error(w, "duplicate download", 409)
 		return
 	}
@@ -251,8 +272,10 @@ func (s *Service) serveXHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	if err := control.Flush(); err != nil {
+		s.countOperation("xhttp.download_failed", started)
 		return
 	}
+	s.countOperation("xhttp.download_ok", started)
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := x.transport.Read(buffer)

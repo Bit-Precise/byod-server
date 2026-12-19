@@ -2,6 +2,14 @@
 
 这是一个 Go 服务，提供考试控制平面、管理员后台和考试源站代理。浏览器与服务端的接口契约位于 `openapi.yaml`，管理员 UI 使用生成的 TypeScript client。
 
+## 浏览器故障诊断
+
+默认关闭。控制面接收同源考试壳及原生诊断凭证的结构化事件，按白名单重新构造 Sentry envelope。数据面仅支持可选的分钟聚合。事件入口不刷新考试心跳，凭证、去重和队列位于单个控制面进程的内存中。
+
+Helm 的 `diagnostics.enabled` 与 `diagnostics.metrics` 分别控制故障转发和内部统计。启用时将 `diagnostics.existingSecret` 指向含 `dsn` 的 Secret。默认试点模式还需要逗号分隔的 `user-ids`。显式设置 `diagnostics.allUsers=true` 后，所有已登录用户均可上报，另开放受限的 `POST /v1/browser/diagnostics/startup` 接收安装阶段和登录前故障。直接部署时对应 `BYOD_DIAGNOSTICS_ENABLED`、`BYOD_DIAGNOSTIC_METRICS`、`BYOD_DIAGNOSTICS_ALL_USERS`、`BYOD_SENTRY_DSN` 和 `BYOD_DIAGNOSTIC_USER_IDS`。
+
+安装及登录前事件只接受指定版本的枚举，拒绝 Cookie、Authorization、Referer 和自定义字段。安装阶段的正常结果使用 info 级别，故障使用 error。该入口由服务端生成事件编号，不能作为可信安装量凭据。升级版本时须同步更新 `diagnostics.go` 中登录前版本白名单、OpenAPI 和测试。已登录的考试诊断需要用户会话和 CSRF 或短期诊断凭证。普通考试窗口可用 `--byod-disable-diagnostics` 关闭。运行 `node --test exam-ui/diagnostics.test.mjs` 验证实际嵌入的考试壳。
+
 ## 启动
 
 ```bash

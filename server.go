@@ -59,6 +59,8 @@ type Session struct {
 	CodeVerifier     string
 	ViolationCount   int
 	LastViolation    string
+	auditWindow      int64
+	auditCount       int
 }
 
 // Domain entities used by the browser protocol and durable store.
@@ -98,14 +100,15 @@ type browserLoginState struct {
 }
 
 type ExamEvent struct {
-	ID               string `json:"id"`
-	SessionID        string `json:"session_id"`
-	AttemptID        string `json:"attempt_id"`
-	BrowserSessionID string `json:"browser_session_id"`
-	Type             string `json:"type"`
-	Severity         string `json:"severity"`
-	Details          string `json:"details,omitempty"`
-	OccurredAt       int64  `json:"occurred_at"`
+	ID               string             `json:"id"`
+	SessionID        string             `json:"session_id"`
+	AttemptID        string             `json:"attempt_id"`
+	BrowserSessionID string             `json:"browser_session_id"`
+	Type             string             `json:"type"`
+	Severity         string             `json:"severity"`
+	Details          string             `json:"details,omitempty"`
+	OccurredAt       int64              `json:"occurred_at"`
+	Audit            *BrowserAuditEvent `json:"audit,omitempty"`
 }
 
 type Service struct {
@@ -135,6 +138,8 @@ type Service struct {
 	browserLogins   map[string]*browserLoginState
 	completions     map[string]time.Time
 	xhttp           xhttpState
+	diagnostics     *diagnosticSink
+	diagMetrics     *diagnosticMetrics
 }
 
 func (s *Service) upstreamForExam(ctx context.Context, examID string) (*url.URL, error) {
@@ -787,12 +792,24 @@ func (s *Service) writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Diagnostic requests never enter proxy, audit, heartbeat or ordinary
+	// access logging paths (which include caller-supplied request IDs).
+	if r.URL.Path == diagnosticPath || strings.HasPrefix(r.URL.Path, diagnosticPath+"/") {
+		s.serveDiagnostic(w, r)
+		return
+	}
 	started := time.Now()
 	requestID := requestID(r.Header.Get("X-Request-ID"))
 	r = r.WithContext(context.WithValue(r.Context(), requestLogContextKey{}, requestID))
 	w.Header().Set("X-Request-ID", requestID)
 	response := &requestLogWriter{ResponseWriter: w, status: http.StatusOK}
+	response.diagnostic = s.diagnostics != nil && (r.URL.Path == "/auth/me" ||
+		strings.HasPrefix(r.URL.Path, "/v1/exams/") || strings.HasPrefix(r.URL.Path, "/v1/sessions") ||
+		strings.HasSuffix(r.URL.Path, "/.well-known/byod-configuration"))
 	defer logHTTPRequest(r, response, started)
+	if s.diagMetrics != nil {
+		defer func() { s.countControl(r.URL.Path, response.status, started) }()
+	}
 	w = response
 	if s.Role == "data" && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && !strings.HasPrefix(r.URL.Path, xhttpPath) {
 		http.NotFound(w, r)
@@ -858,7 +875,7 @@ func examIDFromWellKnown(requestPath string) string {
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" || r.URL.Path == "/exam" || r.URL.Path == "/exam/" {
-		serveExamUI(w, r, "index.html")
+		serveExamUIDocument(w, r, "index.html", s.diagnostics != nil && s.diagnostics.allUsers)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/exam-assets/") {
@@ -1171,6 +1188,14 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		events := append([]ExamEvent(nil), s.events[session.ID]...)
 		s.mu.RUnlock()
+		if s.ExamStore != nil {
+			var err error
+			events, err = s.ExamStore.ListEvents(r.Context(), session.ID)
+			if err != nil {
+				s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "audit_store_unavailable"})
+				return
+			}
+		}
 		s.writeJSON(w, http.StatusOK, map[string]any{"attempt_id": session.AttemptID, "events": events})
 		return
 	}
@@ -1197,6 +1222,10 @@ func serveAdminUI(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveExamUI(w http.ResponseWriter, r *http.Request, name string) {
+	serveExamUIDocument(w, r, name, false)
+}
+
+func serveExamUIDocument(w http.ResponseWriter, r *http.Request, name string, startup bool) {
 	if name == "" || strings.Contains(name, "..") || strings.Contains(name, "\\") {
 		name = "index.html"
 	}
@@ -1212,6 +1241,13 @@ func serveExamUI(w http.ResponseWriter, r *http.Request, name string) {
 		"default-src 'self'; base-uri 'none'; object-src 'none'; "+
 			"frame-ancestors grips://exam.cs.ac.cn; connect-src 'self'; script-src 'self'; "+
 			"style-src 'self' 'unsafe-inline'; img-src 'self' data:;")
+	if startup && name == "index.html" {
+		if html, err := examUIDist.ReadFile("exam-ui/dist/index.html"); err == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, strings.Replace(string(html), "<html ", `<html data-startup-diagnostics="true" `, 1))
+			return
+		}
+	}
 	http.ServeFileFS(w, r, examUIDist, "exam-ui/dist/"+name)
 }
 
@@ -1701,6 +1737,10 @@ func (s *Service) post(w http.ResponseWriter, r *http.Request) {
 		session := s.authorize(tokenFromRequest(r), parts[2])
 		if session == nil {
 			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if parts[3] == "events" {
+			s.reportBrowserEvents(w, r, session)
 			return
 		}
 		if parts[3] != "heartbeat" {

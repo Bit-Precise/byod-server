@@ -38,6 +38,10 @@ spec:
             - --dev-auth
             {{- end }}
           env:
+            {{- if .Values.diagnostics.metrics }}
+            - name: BYOD_DIAGNOSTIC_METRICS
+              value: "true"
+            {{- end }}
             - name: BYOD_OIDC_ISSUER
               value: {{ .Values.oidc.issuer | quote }}
             - name: BYOD_LOG_FORMAT

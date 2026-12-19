@@ -39,6 +39,20 @@
         <button id="launch" type="button" hidden>Open exam</button>
         <button id="end" type="button" hidden>Submit exam</button>
       </div>
+      <p class="muted" lang="zh-CN">
+        考试期间会记录当前考试标签页的页面访问、跳转、网络路径及离开事件。
+        不采集 XHR、fetch、图片等资源请求；页面 URL 不保留查询参数、片段或用户名密码。
+      </p>
+      <p id="diagnostic-notice" class="muted" lang="zh-CN" hidden>
+        为排查故障，浏览器会发送版本、操作阶段、耗时区间和错误码。
+        不发送身份信息、网址、试题、答案或屏幕内容。
+      </p>
+      <section id="diagnostic" class="target-panel" aria-live="polite" lang="zh-CN" hidden>
+        <span class="label">故障诊断码</span>
+        <code id="diagnostic-code"></code>
+        <button type="button" id="copy-diagnostic">复制诊断码</button>
+        <span class="muted" id="diagnostic-state"></span>
+      </section>
       <div class="status-row">
         <span class="status-dot"></span>
         <span id="status">Waiting for exam services</span>

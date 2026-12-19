@@ -386,6 +386,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/browser/diagnostics/startup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Release-only installer lifecycle or pre-login exam shell fault. No cookies, credentials, identifiers or request metadata. */
+        post: operations["acceptStartupDiagnostic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/browser/diagnostics/grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires an eligible account, exact exam Origin and CSRF. Grant expires in 30 minutes. */
+        post: operations["issueDiagnosticGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/browser/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Maximum 8192 bytes. Exam UI uses the same-origin session and CSRF. Native clients use only the diagnostic grant. */
+        post: operations["acceptBrowserDiagnostic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sessions/{sessionId}/tunnel-ticket": {
         parameters: {
             query?: never;
@@ -465,7 +516,8 @@ export interface paths {
         };
         get: operations["getBrowserSessionEvents"];
         put?: never;
-        post?: never;
+        /** @description Page-only browser observations. Does not update heartbeat, violations, or session state. Repeated client_event_id is idempotent per session. Ended sessions accept delayed events for 24 hours after last heartbeat. */
+        post: operations["reportBrowserEvents"];
         delete?: never;
         options?: never;
         head?: never;
@@ -582,6 +634,39 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        BrowserDiagnostic: {
+            /** @enum {integer} */
+            schema: 1;
+            event_id: string;
+            /** @enum {string} */
+            component: "exam_ui" | "browser" | "network";
+            /** @enum {string} */
+            stage: "account_lookup" | "exam_list" | "session_create" | "config" | "session_restore" | "start" | "ticket" | "heartbeat" | "complete" | "bridge" | "script" | "policy" | "fullscreen" | "navigation" | "renderer" | "audit" | "startup" | "xhttp_download" | "xhttp_first_packet" | "xhttp_upload" | "vless_response";
+            /** @enum {string} */
+            reason: "network" | "http_5xx" | "unexpected_http" | "invalid_json" | "invalid_response" | "invalid_config" | "invalid_ticket" | "unavailable" | "timeout" | "outcome_unknown" | "exception" | "unhandled_rejection" | "invalid_tunnel_hosts" | "invalid_origins" | "invalid_audit" | "fullscreen_failed" | "lock_failed" | "restore_loop" | "crash" | "oom" | "delivery_failed" | "previous_crash" | "http_error" | "early_close";
+            browser_version?: string;
+            build?: string;
+            http_status?: number;
+            net_error?: number;
+            /** @enum {string} */
+            duration_bucket?: "lt_1s" | "1s_3s" | "3s_10s" | "10s_30s" | "ge_30s";
+            /** @enum {string} */
+            actual_route?: "tunnel" | "direct" | "proxy" | "none" | "unknown";
+            /** @enum {string} */
+            expected_route?: "tunnel" | "direct" | "unknown";
+            /** @enum {string} */
+            exception_type?: "Error" | "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "Other";
+            line?: number;
+            column?: number;
+            diagnostic_ref?: string;
+            steps?: {
+                /** @description Fixed operation or bridge milestone */
+                stage: string;
+                /** @enum {string} */
+                result: "ok" | "failed" | "empty" | "waiting" | "expired" | "denied" | "recovered" | "queued";
+                elapsed_ms: number;
+            }[];
+        };
         Exam: {
             /**
              * Format: uuid
@@ -753,6 +838,8 @@ export interface components {
             capabilities: {
                 platform_admin: boolean;
                 exam_admin: boolean;
+                /** @default false */
+                diagnostics: boolean;
             };
         };
         Session: {
@@ -779,8 +866,38 @@ export interface components {
             type: string;
             severity: string;
             details?: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Server receipt time for browser observations
+             */
             occurred_at: number;
+            audit?: components["schemas"]["BrowserAuditEvent"];
+        };
+        BrowserAuditEvent: {
+            /** Format: uuid */
+            client_event_id: string;
+            /** @enum {string} */
+            type: "page_navigation" | "page_redirect" | "exam_entered" | "exam_left";
+            /**
+             * Format: int64
+             * @description Client clock in Unix milliseconds; not authoritative server time
+             */
+            observed_at_ms: number;
+            /** @description HTTP(S) page URL without credentials, query, or fragment; empty for other schemes */
+            url?: string;
+            /** @description Sanitized destination of a redirect */
+            redirect_url?: string;
+            navigation_id?: string;
+            /** @enum {string} */
+            route?: "tunnel" | "direct" | "proxy" | "none" | "unknown";
+            /** @enum {string} */
+            route_reason?: "network" | "cache" | "same_document" | "back_forward_cache" | "service_worker" | "not_connected" | "non_http" | "unknown";
+            /** @enum {string} */
+            outcome?: "committed" | "failed" | "cancelled" | "redirect";
+            /** @enum {string} */
+            reason?: "started" | "background" | "tab_closed" | "renderer_gone" | "expired" | "control_page" | "policy_cleared" | "session_replaced";
+            net_error?: number;
+            http_status?: number;
         };
         TunnelTicket: {
             /**
@@ -1520,6 +1637,200 @@ export interface operations {
             };
         };
     };
+    acceptStartupDiagnostic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {integer} */
+                    schema: 1;
+                    /** @enum {string} */
+                    component: "installer" | "exam_ui";
+                    /** @enum {string} */
+                    stage: "setup" | "install" | "extract" | "close_browser" | "replace" | "shortcuts" | "launch" | "account_lookup" | "bridge";
+                    /** @enum {string} */
+                    reason: "started" | "completed" | "cancelled" | "failed" | "in_use" | "disk_full" | "invalid_package" | "access_denied" | "network" | "http_5xx" | "invalid_json" | "invalid_response" | "timeout";
+                    /** @enum {string} */
+                    browser_version: "160.0.8195.45";
+                };
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid startup event */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unexpected sender or credentials */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Public diagnostics disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    issueDiagnosticGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Memory-only diagnostic credential and local crash correlation binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        nonce: string;
+                        binding: string;
+                    };
+                };
+            };
+            /** @description Login expired */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authorized */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Diagnostics disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    acceptBrowserDiagnostic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserDiagnostic"];
+            };
+        };
+        responses: {
+            /** @description Accepted or duplicate */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid event */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expired login or grant */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authorized */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Diagnostics disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected plain JSON */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Queue full */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     issueTunnelTicket: {
         parameters: {
             query?: never;
@@ -1660,8 +1971,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Event"][];
+                    "application/json": {
+                        attempt_id: string;
+                        events: components["schemas"]["Event"][];
+                    };
                 };
+            };
+        };
+    };
+    reportBrowserEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    events: components["schemas"]["BrowserAuditEvent"][];
+                };
+            };
+        };
+        responses: {
+            /** @description Batch persisted (including already accepted IDs) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid batch */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session not eligible for audit */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Store unavailable; retry same event IDs */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

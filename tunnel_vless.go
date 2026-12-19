@@ -5,8 +5,8 @@ package byodserver
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -108,30 +108,36 @@ func (s *Service) lookupVLESSCredential(ctx context.Context, credential string) 
 }
 
 func (s *Service) serveVLESS(ctx context.Context, conn net.Conn) {
+	started := time.Now()
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	credential, target, err := readVLESSRequest(conn)
 	if err != nil {
+		s.countOperation("vless.invalid_header", started)
 		return
 	}
 	info, err := s.lookupVLESSCredential(ctx, credential)
 	if err != nil {
+		s.countOperation("vless.credential_rejected", started)
 		return
 	}
 	address, err := s.tunnelAddress(ctx, info.ExamID, target)
 	if err != nil {
+		s.countOperation("vless.target_rejected", started)
 		return
 	}
 	upstream, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil {
-		slog.Warn("vless_dial_failed", "exam_id", info.ExamID, "target", address, "error", err.Error())
+		s.countOperation("vless.dial_failed", started)
 		return
 	}
 	defer upstream.Close()
 	// VLESS response: version 0, addons length 0. This is not an HTTP response.
 	if _, err = conn.Write([]byte{0, 0}); err != nil {
+		s.countOperation("vless.response_failed", started)
 		return
 	}
+	s.countOperation("vless.connected", started)
 	_ = conn.SetDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -162,7 +168,14 @@ func (s *Service) serveVLESS(ctx context.Context, conn net.Conn) {
 		}
 	}()
 	done := make(chan struct{}, 2)
-	copyStream := func(dst, src net.Conn) { _, _ = io.Copy(dst, src); cancel(); done <- struct{}{} }
+	copyStream := func(dst, src net.Conn) {
+		_, err := io.Copy(dst, src)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+			s.countOperation("vless.stream_error", started)
+		}
+		cancel()
+		done <- struct{}{}
+	}
 	go copyStream(upstream, conn)
 	go copyStream(conn, upstream)
 	<-done

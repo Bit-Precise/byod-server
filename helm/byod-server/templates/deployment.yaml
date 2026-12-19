@@ -62,6 +62,29 @@ spec:
             - --dev-auth
             {{- end }}
           env:
+            {{- if .Values.diagnostics.enabled }}
+            - name: BYOD_DIAGNOSTICS_ENABLED
+              value: "true"
+            - name: BYOD_SENTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "diagnostics.existingSecret is required" .Values.diagnostics.existingSecret }}
+                  key: dsn
+            {{- if .Values.diagnostics.allUsers }}
+            - name: BYOD_DIAGNOSTICS_ALL_USERS
+              value: "true"
+            {{- else }}
+            - name: BYOD_DIAGNOSTIC_USER_IDS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.diagnostics.existingSecret }}
+                  key: user-ids
+            {{- end }}
+            {{- end }}
+            {{- if .Values.diagnostics.metrics }}
+            - name: BYOD_DIAGNOSTIC_METRICS
+              value: "true"
+            {{- end }}
             - name: BYOD_OIDC_ISSUER
               value: {{ .Values.oidc.issuer | quote }}
             - name: BYOD_LOG_FORMAT

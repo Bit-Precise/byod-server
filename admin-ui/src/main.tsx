@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api/client";
+import { auditTitle, auditSummary } from "./lib/audit";
 import type { components } from "./api/generated";
 import { Badge } from "./components/ui/badge";
 import { Alert, AlertDescription } from "./components/ui/alert";
@@ -1697,6 +1698,18 @@ function SessionsPage({
     </>
   );
 }
+function AuditDetails({ event }: { event: Event }) {
+  return <div className="mt-1 space-y-1 break-all text-xs text-slate-500">
+    <p>{auditSummary(event)}</p>
+    {event.audit?.url && <p className="font-mono text-slate-700">{event.audit.url}</p>}
+    {event.audit?.redirect_url && <p className="font-mono">→ {event.audit.redirect_url}</p>}
+    {event.audit && <p className="text-[11px] text-slate-400">
+      浏览器记录：{new Date(event.audit.observed_at_ms).toLocaleString("zh-CN", { hour12: false })}
+      {" · "}接收：{formatDate(event.occurred_at)}
+    </p>}
+  </div>;
+}
+
 function AuditPage({
   events,
   onRefresh,
@@ -1708,7 +1721,7 @@ function AuditPage({
     <>
       <PageHeading
         title="审计日志"
-        description="追踪认证、策略违规和会话状态变更。"
+        description="追踪考试页面、实际网络路径、离开原因及会话状态；不采集 XHR、fetch 或资源请求。"
         action={
           <Button variant="outline" onClick={onRefresh}>
             <RefreshCw className="h-4 w-4" />
@@ -1739,7 +1752,7 @@ function AuditPage({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-medium text-slate-900">{event.type}</p>
+                    <p className="font-medium text-slate-900">{auditTitle(event)}</p>
                     <Badge
                       variant={
                         event.severity === "critical" ||
@@ -1752,9 +1765,9 @@ function AuditPage({
                     </Badge>
                   </div>
                   <p className="mt-1 text-xs text-slate-500">
-                    {event.session_id}{" "}
-                    {event.details ? ` · ${event.details}` : ""}
+                    {event.session_id}
                   </p>
+                  <AuditDetails event={event} />
                 </div>
                 <time className="shrink-0 text-xs text-slate-400">
                   {formatDate(event.occurred_at)}
@@ -2214,14 +2227,12 @@ function SessionDialog({
                   <Clock3 className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                   <div className="min-w-0">
                     <p className="text-sm font-medium">
-                      {event.type}{" "}
+                      {auditTitle(event)}{" "}
                       <span className="ml-1 text-xs font-normal text-slate-400">
                         {event.severity}
                       </span>
                     </p>
-                    <p className="text-xs text-slate-500">
-                      {event.details || "无附加信息"}
-                    </p>
+                    <AuditDetails event={event} />
                     <p className="mt-1 text-[11px] text-slate-400">
                       {formatDate(event.occurred_at)}
                     </p>

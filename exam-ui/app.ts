@@ -86,9 +86,359 @@ let startPollTimer: number | undefined;
 let currentConfig: ExamConfig | undefined;
 let currentSessionID = '';
 
+// Exam-only diagnostics. Never feed requests, URLs, raw exceptions, response
+// bodies, identity, policy or exam state into the event builder.
+type Operation = 'account_lookup' | 'exam_list' | 'session_create' | 'config' |
+    'session_restore' | 'start' | 'ticket' | 'heartbeat' | 'complete';
+type Stage = Operation | 'bridge' | 'script' | 'bridge_ready' | 'policy_queued' |
+    'policy_sent' | 'open_exam';
+type Reason = 'network' | 'http_5xx' | 'unexpected_http' | 'invalid_json' |
+    'invalid_response' | 'invalid_config' | 'invalid_ticket' | 'unavailable' |
+    'timeout' | 'outcome_unknown' | 'exception' | 'unhandled_rejection';
+type Result = 'ok' | 'empty' | 'queued' | 'failed' | 'denied' | 'waiting' |
+    'expired' | 'recovered';
+type Failure = {status?: number; elapsed?: number; ref?: string | null;
+                type?: string; line?: number; column?: number};
+
+class ExamDiagnostics {
+  private start = performance.now();
+  private steps: {stage: Stage; result: Result; elapsed_ms: number}[] = [];
+  private last = new Map<string, number>();
+  private pending: {id: string; body: string; created: number}[] = [];
+  private current = '';
+  private readonly startup = document.documentElement?.dataset.startupDiagnostics === 'true';
+  private csrf = '';
+  private generation = 0;
+  private active = false;
+  private enabledWindow = false;
+  private capable = false;
+  private attempting = false;
+  private abort = new AbortController();
+  private readonly path = '/v1/browser/diagnostics';
+  private heartbeats = 0;
+  private grant = '';
+  private grantUntil = 0;
+  private binding = '';
+  private renewal?: number;
+  private readonly box = document.querySelector<HTMLElement>('#diagnostic');
+  private readonly code = document.querySelector<HTMLElement>('#diagnostic-code');
+  private readonly delivery = document.querySelector<HTMLElement>('#diagnostic-state');
+
+  constructor() {
+    const copy = document.querySelector<HTMLButtonElement>('#copy-diagnostic');
+    copy?.addEventListener('click', () => {
+      if (!this.code || !this.current) return;
+      const select = () => {
+        const range = document.createRange();
+        range.selectNodeContents(this.code!);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        copy.textContent = '已选中，请按 Ctrl+C';
+      };
+      if (!navigator.clipboard) return select();
+      void navigator.clipboard.writeText(this.code.textContent || '')
+          .then(() => { copy.textContent = '已复制'; }, select);
+    });
+    if (window.parent === window || serviceOrigin !== 'https://exam.cs.ac.cn') return;
+    window.addEventListener('pagehide', () => this.stop());
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent || event.origin !== 'grips://exam.cs.ac.cn' ||
+          event.data?.channel !== 'byod-browser' ||
+          event.data?.type !== 'diagnosticCapability' || event.data.enabled !== true ||
+          this.enabledWindow) return;
+      this.enabledWindow = true;
+      const notice = document.querySelector<HTMLElement>('#diagnostic-notice');
+      if (notice && this.startup) notice.hidden = false;
+      this.step('bridge_ready');
+      const params = new URLSearchParams(location.search);
+      if (params.has('target') || params.get('action') === 'complete') this.resume();
+      this.enable();
+    });
+    // The probe is the HTTPS module's ready receipt. Also solicit the
+    // existing bridge reply independently of the iframe load callback.
+    window.parent.postMessage({channel: 'byod-browser', type: 'ready'}, 'grips://exam.cs.ac.cn');
+    window.parent.postMessage({channel: 'byod-browser', type: 'diagnosticProbe'},
+                              'grips://exam.cs.ac.cn');
+    // Only this first-party module. Never read arbitrary exception messages,
+    // stack strings, filenames, promise rejection values or request arguments.
+    window.addEventListener('error', (e) => {
+      if (!this.active || e.filename !== serviceOrigin + '/exam-assets/app.js') return;
+      const type = e.error instanceof TypeError ? 'TypeError' :
+          e.error instanceof RangeError ? 'RangeError' :
+          e.error instanceof ReferenceError ? 'ReferenceError' :
+          e.error instanceof SyntaxError ? 'SyntaxError' : 'Other';
+      this.fail('script', 'exception', {type, line: e.lineno, column: e.colno});
+    });
+    window.addEventListener('unhandledrejection', () => {
+      if (this.active) this.fail('script', 'unhandled_rejection');
+    });
+  }
+
+  account(data: {csrf_token?: string; capabilities?: {diagnostics?: boolean}} | null) {
+    const csrf = data?.csrf_token;
+    if (typeof csrf !== 'string' || !csrf || data?.capabilities?.diagnostics !== true) {
+      this.stop();
+      return;
+    }
+    if (this.csrf && this.csrf !== csrf) this.stop();
+    this.capable = true;
+    this.csrf = csrf;
+    this.enable();
+  }
+
+  // A reload/return can bypass the ordinary account lookup. This optional
+  // lookup is never awaited by bootstrap, native policy or submission.
+  resume() {
+    if (!this.enabledWindow || this.capable || this.attempting) return;
+    this.attempting = true;
+    const generation = this.generation;
+    void fetch('/auth/me', {credentials: 'same-origin', cache: 'no-store',
+                           redirect: 'error', signal: AbortSignal.timeout(5000)})
+        .then(r => r.ok ? r.json() : null)
+        .then(data => { if (generation === this.generation) this.account(data); })
+        .catch(() => {}).finally(() => { this.attempting = false; });
+  }
+
+  private enable() {
+    if (this.active || !this.enabledWindow || !this.capable) return;
+    this.active = true;
+    const notice = document.querySelector<HTMLElement>('#diagnostic-notice');
+    if (notice) notice.hidden = false;
+    void this.requestGrant();
+  }
+
+  private async requestGrant() {
+    const generation = this.generation;
+    try {
+      const response = await this.post(this.path + '/grant', '{}');
+      if (!response.ok) return;
+      const data = await response.json();
+      if (generation === this.generation && typeof data?.nonce === 'string' &&
+          /^[a-zA-Z0-9_-]{43}$/.test(data.nonce)) {
+        this.grant = data.nonce;
+        this.binding = typeof data.binding === 'string' && /^[0-9a-f]{32}$/.test(data.binding) ?
+            data.binding : '';
+        this.renewal = window.setTimeout(() => {
+          if (generation === this.generation && this.active) void this.requestGrant();
+        }, 25 * 60000);
+        this.grantUntil = performance.now() + 29 * 60000;
+      }
+    } catch { /* Optional pilot. Do not retry through the failure handler. */ }
+  }
+
+  nativeConfig() {
+    if (!this.active || !this.grant || performance.now() >= this.grantUntil) return {};
+    return {diagnosticNonce: this.grant, diagnosticBinding: this.binding};
+  }
+
+  stop() {
+    this.generation++;
+    this.abort.abort();
+    this.abort = new AbortController();
+    this.active = this.capable = false;
+    window.clearTimeout(this.renewal);
+    this.csrf = this.grant = this.binding = this.current = '';
+    this.grantUntil = 0;
+    this.pending = [];
+    this.steps = [];
+    this.heartbeats = 0;
+    this.last.clear();
+    this.start = performance.now();
+    if (this.box) this.box.hidden = true;
+    const notice = document.querySelector<HTMLElement>('#diagnostic-notice');
+    if (notice) notice.hidden = !this.startup || !this.enabledWindow;
+  }
+
+  step(stage: Stage, result: Result = 'ok') {
+    if (!this.enabledWindow) return;
+    this.steps.push({stage, result, elapsed_ms: Math.min(86400000,
+        Math.floor(performance.now() - this.start))});
+    if (this.steps.length > 12) this.steps.shift();
+  }
+
+  epoch() { return this.generation; }
+
+  heartbeat(ok: boolean, detail: Failure = {}) {
+    if (ok) {
+      if (this.heartbeats) this.step('heartbeat', 'recovered');
+      this.heartbeats = 0;
+    } else if (++this.heartbeats === 3) {
+      this.fail('heartbeat', detail.status ? 'http_5xx' : 'network', detail);
+    }
+  }
+
+  fail(stage: Stage, reason: Reason, detail: Failure = {}) {
+    if (!this.enabledWindow) return;
+    try {
+      const now = performance.now();
+      const key = stage + '/' + reason;
+      if (now - (this.last.get(key) ?? -Infinity) < 60000) return;
+      this.last.set(key, now);
+      this.step(stage, 'failed');
+      const id = crypto.randomUUID().replaceAll('-', '');
+      this.current = id;
+      if (this.code && this.box && this.delivery) {
+        this.code.textContent = id.substring(0, 12).toUpperCase().match(/.{4}/g)!.join('-');
+        this.delivery.textContent = '仅本地记录';
+        this.box.hidden = false;
+        const button = document.querySelector('#copy-diagnostic');
+        if (button) button.textContent = '复制诊断码';
+      }
+      if (this.pending.length >= 16) return;
+      const ms = detail.elapsed;
+      const version = navigator.userAgent.match(/\bBYODBrowser\/(\d{2,3}\.\d{1,3}\.\d{1,6}\.\d{1,5})\b/)?.[1];
+      if (!this.active) {
+        if (this.startup && version && (stage === 'account_lookup' ||
+            (stage === 'bridge' && reason === 'timeout'))) {
+          // The anonymous path cannot accept a reference, ID or breadcrumbs.
+          void fetch(this.path + '/startup', {
+            method: 'POST', credentials: 'omit', redirect: 'error',
+            referrerPolicy: 'no-referrer', cache: 'no-store',
+            headers: {'Content-Type':'application/json','X-BYOD-Startup':'1'},
+            signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(3500)]),
+            body: JSON.stringify({schema:1,component:'exam_ui',stage,reason,browser_version:version}),
+          }).then(async response => {
+            if (response.status !== 202) return;
+            const result = await response.json();
+            if (this.current !== id || !this.code || !this.delivery ||
+                !/^[0-9a-f]{12}$/.test(result.code)) return;
+            this.code.textContent = result.code.toUpperCase().match(/.{4}/g).join('-');
+            this.delivery.textContent = '诊断服务已接收';
+          }).catch(() => {});
+        }
+        return;
+      }
+      const body = JSON.stringify({
+        schema: 1, event_id: id, component: 'exam_ui', stage, reason,
+        browser_version: version, http_status: detail.status,
+        duration_bucket: ms === undefined ? undefined : ms < 1000 ? 'lt_1s' :
+            ms < 3000 ? '1s_3s' : ms < 10000 ? '3s_10s' : ms < 30000 ? '10s_30s' : 'ge_30s',
+        diagnostic_ref: detail.ref && /^[0-9a-f]{32}$/.test(detail.ref) ? detail.ref : undefined,
+        exception_type: detail.type, line: detail.line, column: detail.column, steps: this.steps,
+      });
+      if (body.length > 8192) return;
+      this.pending.push({id, body, created: now});
+      if (this.pending.length === 1) void this.drain(this.generation);
+    } catch { /* Fail open for exams, closed for diagnostics. */ }
+  }
+
+  private post(path: string, body: string) {
+    return fetch(path, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      redirect: 'error', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(5000)]),
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf}, body,
+    });
+  }
+
+  private async drain(generation: number) {
+    while (this.pending.length && generation === this.generation) {
+      const item = this.pending[0];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (generation !== this.generation) return;
+        if (performance.now() - item.created >= 300000) break;
+        let delay = 1000 * (1 << attempt) + Math.random() * 500;
+        try {
+          const response = await this.post(this.path, item.body);
+          if (generation !== this.generation) return;
+          if (response.status === 202 && this.delivery && item.id === this.current) {
+            this.delivery.textContent = '诊断服务已接收';
+          }
+          if (response.status === 401 || response.status === 403) {
+            this.stop();
+            return;
+          }
+          if (response.status === 429) {
+            const seconds = Number(response.headers.get('Retry-After'));
+            if (!(seconds > 0 && seconds <= 60)) break;
+            delay = seconds * 1000;
+          } else if (response.status < 500) break;
+        } catch { /* Only this diagnostic event is eligible for a retry. */ }
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, delay));
+      }
+      if (generation === this.generation) this.pending.shift();
+    }
+  }
+}
+
+const diagnostics = new ExamDiagnostics();
+
+async function controlRequest(stage: Operation, input: URL | string, init: RequestInit) {
+  const start = performance.now();
+  let response: Response;
+  // Observe a slow operation without cancelling or reissuing the request.
+  const epoch = diagnostics.epoch();
+  let timedOut = false;
+  const slow = stage === 'heartbeat' ? undefined : window.setTimeout(() => {
+    if (epoch !== diagnostics.epoch()) return;
+    timedOut = true;
+    diagnostics.fail(stage, stage === 'complete' ? 'outcome_unknown' : 'timeout',
+                     {elapsed: performance.now() - start});
+  }, 30000);
+  try {
+    response = await fetch(input, init);
+  } catch (error) {
+    if (epoch !== diagnostics.epoch()) throw error;
+    const detail = {elapsed: performance.now() - start};
+    if (stage === 'heartbeat') diagnostics.heartbeat(false, detail);
+    else if (!timedOut) diagnostics.fail(stage, stage === 'complete' ? 'outcome_unknown' : 'network', detail);
+    throw error;
+  } finally {
+    window.clearTimeout(slow);
+  }
+  if (epoch !== diagnostics.epoch()) return response;
+  const status = response.status;
+  const detail = {status, elapsed: performance.now() - start,
+                  ref: response.headers.get('X-BYOD-Diagnostic-Ref')};
+  if (status === 401) {
+    diagnostics.stop();
+  } else if (status === 410 || status === 403 && stage === 'session_create') {
+    diagnostics.step(stage, status === 410 ? 'expired' : 'denied');
+  } else if (stage === 'heartbeat') {
+    if (status >= 500) diagnostics.heartbeat(false, detail);
+    else if (!response.ok) diagnostics.heartbeat(true);
+  } else if (!response.ok && !timedOut && !(status === 409 && stage === 'start')) {
+    diagnostics.fail(stage, stage === 'complete' && status >= 500 ? 'outcome_unknown' :
+                     status >= 500 ? 'http_5xx' : 'unexpected_http', detail);
+  } else if (response.ok && stage === 'complete') {
+    diagnostics.step(stage);
+  }
+  return response;
+}
+
+async function readControlJSON(stage: Operation, response: Response) {
+  let value;
+  try { value = await response.json(); }
+  catch (error) {
+    diagnostics.fail(stage, 'invalid_json');
+    throw error;
+  }
+  const invalid = !value || typeof value !== 'object' ||
+      (stage === 'account_lookup' && (Array.isArray(value) || !value.csrf_token)) ||
+      (stage === 'exam_list' && (!Array.isArray(value) ||
+       !value.every(item => item && typeof item.id === 'string' && item.id))) ||
+      (stage === 'session_create' && (!value.session_id || !value.browser_token)) ||
+      ((stage === 'session_restore' || stage === 'heartbeat') && typeof value.state !== 'string');
+  if (invalid) {
+    diagnostics.fail(stage, 'invalid_response');
+    throw new Error('invalid control response');
+  }
+  if (stage === 'heartbeat') diagnostics.heartbeat(true);
+  else if (stage !== 'ticket' && stage !== 'config' && stage !== 'start')
+    diagnostics.step(stage, stage === 'exam_list' && !value.length ? 'empty' : 'ok');
+  return value;
+}
+
+
 type NativeBridgeMessage = {channel: string; name: string; args?: unknown[]};
 const embeddedInBrowserShell = window.parent !== window;
 let nativeBridgeReady = !embeddedInBrowserShell;
+if (embeddedInBrowserShell) {
+  setTimeout(() => {
+    if (!nativeBridgeReady) diagnostics.fail('bridge', 'timeout');
+  }, 10000);
+}
 const nativeBridgeQueue: NativeBridgeMessage[] = [];
 
 window.addEventListener('message', (event) => {
@@ -101,6 +451,7 @@ window.addEventListener('message', (event) => {
   while (nativeBridgeQueue.length) {
     const queued = nativeBridgeQueue.shift()!;
     window.parent.postMessage(queued, 'grips://exam.cs.ac.cn');
+    if (queued.name === 'setByodTunnelConfig') diagnostics.step('policy_sent');
   }
 });
 
@@ -108,10 +459,12 @@ function sendNativeMessage(name: string, args?: unknown[]) {
   const message: NativeBridgeMessage = {channel: 'byod-browser', name, args};
   if (!embeddedInBrowserShell) return false;
   if (!nativeBridgeReady) {
+    if (name === 'setByodTunnelConfig') diagnostics.step('policy_queued', 'queued');
     nativeBridgeQueue.push(message);
     return true;
   }
   window.parent.postMessage(message, 'grips://exam.cs.ac.cn');
+  if (name === 'setByodTunnelConfig') diagnostics.step('policy_sent');
   return true;
 }
 
@@ -180,17 +533,25 @@ async function activateTunnel(config: ExamConfig, sessionID: string,
                               token: string): Promise<void> {
   const path = config.tunnel?.ticket_path?.replace('{session_id}', encodeURIComponent(sessionID)) ||
       `/v1/sessions/${encodeURIComponent(sessionID)}/tunnel-ticket`;
-  const response = await fetch(new URL(path, serviceOrigin), {
+  const response = await controlRequest('ticket', new URL(path, serviceOrigin), {
     method: 'POST', credentials: 'include',
     headers: {'Authorization': `Bearer ${token}`},
   });
   if (response.status === 401) throw new SessionUnauthorizedError();
   if (!response.ok) throw new Error(`exam tunnel ticket rejected (${response.status})`);
-  const ticket = await response.json() as {ticket: string; endpoint_id: string; protocol: string};
+  const ticket = await readControlJSON('ticket', response) as {ticket: string; endpoint_id: string; protocol: string};
   if (ticket.protocol !== 'vless' || !ticket.endpoint_id ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ticket.ticket || ''))
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ticket.ticket || '')) {
+    diagnostics.fail('ticket', 'invalid_ticket');
     throw new Error('exam VLESS credential is invalid');
-  const endpoint = endpointAddress(config);
+  }
+  diagnostics.step('ticket');
+  let endpoint;
+  try { endpoint = endpointAddress(config); }
+  catch (error) {
+    diagnostics.fail('config', 'invalid_config');
+    throw error;
+  }
   if (!sendNativeMessage('setByodTunnelConfig', [{
     sourceHost: config.exam.source_host || sourceOrigin(config).hostname,
     tunnelHosts: config.policy.document?.tunnel_hosts || [],
@@ -198,13 +559,19 @@ async function activateTunnel(config: ExamConfig, sessionID: string,
     proxyPort: endpoint.port,
     endpointId: ticket.endpoint_id,
     ticket: ticket.ticket,
+    ...diagnostics.nativeConfig(),
+    auditSessionId: sessionID,
+    auditToken: token,
     allowedOrigins: allowedOrigins(config),
     // The source page replaces this grips:// document, so the browser-side
     // countdown cannot remain responsible for ending the exam. Pass the
     // server's deadline to the native observer, which keeps enforcing the
     // policy after the source navigation and clears it at ends_at.
     examEndsAtMs: config.exam.ends_at ? Date.parse(config.exam.ends_at) : 0,
-  }])) throw new Error('BYOD network control is unavailable');
+  }])) {
+    diagnostics.fail('bridge', 'unavailable');
+    throw new Error('BYOD network control is unavailable');
+  }
   const browser = config.policy.document?.browser;
   setNativeFullscreen(browser?.require_fullscreen === true,
                       browser?.lock_fullscreen === true);
@@ -220,6 +587,7 @@ function clearTimers() {
 }
 
 function clearLocalSession() {
+  diagnostics.stop();
   localStorage.removeItem(storageToken);
   localStorage.removeItem(storageSession);
   localStorage.removeItem(storageExam);
@@ -329,7 +697,7 @@ async function completeCurrent(reason = 'manual'): Promise<boolean> {
   if (!config || !currentSessionID) return false;
   const token = localStorage.getItem(storageToken) || '';
   try {
-    const response = await fetch(new URL(`/v1/exams/${config.exam.id}/complete`, serviceOrigin), {
+    const response = await controlRequest('complete', new URL(`/v1/exams/${config.exam.id}/complete`, serviceOrigin), {
       method: 'POST',
       credentials: 'include',
       headers: {'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json'},
@@ -419,7 +787,7 @@ function showReady(target: URL, config: ExamConfig, sessionID: string) {
   const heartbeatMs = Math.max(5000, Math.min(300000, configuredHeartbeat * 1000));
   heartbeatTimer = window.setInterval(async () => {
     try {
-      const response = await fetch(new URL(`/v1/sessions/${sessionID}/heartbeat`, serviceOrigin), {
+      const response = await controlRequest('heartbeat', new URL(`/v1/sessions/${sessionID}/heartbeat`, serviceOrigin), {
         method: 'POST', credentials: 'include',
         headers: {'Authorization': `Bearer ${token}`},
       });
@@ -432,7 +800,7 @@ function showReady(target: URL, config: ExamConfig, sessionID: string) {
         return;
       }
       if (!response.ok) throw new Error('heartbeat rejected');
-      const state = await response.json();
+      const state = await readControlJSON('heartbeat', response);
       if (state.state === 'ended') {
         returnToEntry('This session has ended. Sign in again to view available exams.');
         return;
@@ -454,6 +822,7 @@ function showReady(target: URL, config: ExamConfig, sessionID: string) {
     updateCountdown(config.exam.ends_at, 'Time remaining');
   }
   launch.onclick = () => {
+    diagnostics.step('open_exam');
     const destination = sourcePage(config);
     if (embeddedInBrowserShell)
       window.top!.location.href = destination.href;
@@ -468,28 +837,37 @@ async function startExam(target: URL, config: ExamConfig, sessionID: string) {
   launch.disabled = true;
   status.textContent = 'Starting exam…';
   try {
-    const response = await fetch(new URL(`/v1/sessions/${sessionID}/start`, serviceOrigin), {
+    const response = await controlRequest('start', new URL(`/v1/sessions/${sessionID}/start`, serviceOrigin), {
       method: 'POST', credentials: 'include',
       headers: {'Authorization': `Bearer ${token}`},
     });
     if (response.status === 401) throw new SessionUnauthorizedError();
     if (response.ok) {
+      // The server already accepted this attempt. Malformed metadata
+      // should never prevent ticket recovery or issue a second start.
+      const started = await readControlJSON('start', response).catch(() => null);
+      if (started?.state === 'active' && started.session_id === sessionID)
+        diagnostics.step('start');
+      else if (started)
+        diagnostics.fail('start', 'invalid_response');
       await activateTunnel(config, sessionID, token);
       showReady(target, config, sessionID);
       return;
     }
     if (response.status === 409) {
-      const conflict = await response.json().catch(() => ({})) as {
+      const conflict = await readControlJSON('start', response).catch(() => ({})) as {
         error?: string;
         state?: string;
       };
       if (conflict.state === 'active') {
+        diagnostics.step('start', 'recovered');
         // Older replicas may return a conflict after another start request
         // already activated the same attempt. Recover without asking the
         // student to authenticate again.
         await activateTunnel(config, sessionID, token);
         showReady(target, config, sessionID);
       } else if (conflict.error === 'exam_not_started') {
+        diagnostics.step('start', 'waiting');
         showWaiting(target, config, sessionID);
       } else {
         returnToEntry('The exam session is no longer authenticated. Sign in again.');
@@ -517,25 +895,27 @@ async function bootstrap(target: URL) {
     showInvalidLink();
     return;
   }
-  const configResponse = await fetch(configURL(target), {credentials: 'include'});
+  const configResponse = await controlRequest('config', configURL(target), {credentials: 'include'});
   if (configResponse.status === 410) {
     showEnded('This exam has ended.');
     return;
   }
   if (!configResponse.ok) throw new Error('exam configuration fetch failed');
-  const config = await configResponse.json() as ExamConfig;
+  const config = await readControlJSON('config', configResponse) as ExamConfig;
   if (config.exam?.id !== id || config.exam.origin !== target.origin ||
       !config.policy?.signature || !config.policy.key_id ||
       config.policy.document?.exam_id !== id) {
+    diagnostics.fail('config', 'invalid_config');
     throw new Error('invalid exam configuration');
   }
+  diagnostics.step('config');
   currentConfig = config;
   const pageURL = new URL(window.location.href);
   const existingSession = pageURL.searchParams.get('session_id') ||
       (localStorage.getItem(storageExam) === id ? localStorage.getItem(storageSession) : null);
   const existingToken = localStorage.getItem(storageToken);
   if (!existingSession || !existingToken) {
-    const response = await fetch(new URL('/v1/sessions', serviceOrigin), {
+    const response = await controlRequest('session_create', new URL('/v1/sessions', serviceOrigin), {
       method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({exam_id: id, return_uri: returnURI(target)}),
     });
@@ -544,7 +924,7 @@ async function bootstrap(target: URL) {
       return;
     }
     if (!response.ok) throw new Error('exam session creation failed');
-    const created = await response.json();
+    const created = await readControlJSON('session_create', response);
     localStorage.setItem(storageSession, created.session_id);
     localStorage.setItem(storageToken, created.browser_token);
     localStorage.setItem(storageExam, id);
@@ -555,7 +935,7 @@ async function bootstrap(target: URL) {
     return;
   }
   currentSessionID = existingSession;
-  const stateResponse = await fetch(new URL(`/v1/sessions/${existingSession}`, serviceOrigin), {
+  const stateResponse = await controlRequest('session_restore', new URL(`/v1/sessions/${existingSession}`, serviceOrigin), {
     headers: {'Authorization': `Bearer ${existingToken}`}, credentials: 'include',
   });
   // A previous OIDC attempt may have left a pending session or an expired
@@ -571,7 +951,7 @@ async function bootstrap(target: URL) {
     return;
   }
   if (!stateResponse.ok) throw new Error('exam session lookup failed');
-  const state = await stateResponse.json();
+  const state = await readControlJSON('session_restore', stateResponse);
   if (state.state === 'ended') {
     returnToEntry('The previous session has ended. Sign in again to view available exams.');
     return;
@@ -595,6 +975,7 @@ async function bootstrap(target: URL) {
 }
 
 function beginConnectLogin() {
+  diagnostics.stop();
   const destination = embeddedInBrowserShell ?
       'grips://exam.cs.ac.cn/?auth=1' : `${serviceOrigin}/?auth=1`;
   const authorizationURL = `${serviceOrigin}/auth/login?return_to=${encodeURIComponent(destination)}`;
@@ -651,7 +1032,7 @@ async function loadAvailableExams() {
   entryError.hidden = true;
   login.disabled = true;
   try {
-    const me = await fetch(new URL('/auth/me', serviceOrigin), {credentials: 'include'});
+    const me = await controlRequest('account_lookup', new URL('/auth/me', serviceOrigin), {credentials: 'include'});
     if (me.status === 401) {
       showEntry();
       entryError.textContent = 'Sign in with Connect to view your exams.';
@@ -659,7 +1040,8 @@ async function loadAvailableExams() {
       return;
     }
     if (!me.ok) throw new Error('account lookup failed');
-    const response = await fetch(new URL('/v1/exams/available', serviceOrigin), {credentials: 'include'});
+    diagnostics.account(await readControlJSON('account_lookup', me));
+    const response = await controlRequest('exam_list', new URL('/v1/exams/available', serviceOrigin), {credentials: 'include'});
     if (response.status === 401) {
       showEntry();
       entryError.textContent = 'Your Connect login has expired. Sign in again.';
@@ -667,7 +1049,7 @@ async function loadAvailableExams() {
       return;
     }
     if (!response.ok) throw new Error('exam list failed');
-    showExamChoices(await response.json() as AvailableExam[]);
+    showExamChoices(await readControlJSON('exam_list', response) as AvailableExam[]);
   } catch {
     entryError.textContent = '暂无可用考试';
     entryError.hidden = false;
@@ -685,7 +1067,7 @@ async function selectExam(exam: AvailableExam) {
   login.disabled = true;
   entryError.hidden = true;
   try {
-    const response = await fetch(new URL('/v1/sessions', serviceOrigin), {
+    const response = await controlRequest('session_create', new URL('/v1/sessions', serviceOrigin), {
       method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({exam_id: exam.id, return_uri: embeddedInBrowserShell ?
         `grips://exam.cs.ac.cn/?target=${encodeURIComponent(target.href)}` : url.toString()}),
@@ -707,7 +1089,7 @@ async function selectExam(exam: AvailableExam) {
       return;
     }
     if (!response.ok) throw new Error('exam session creation failed');
-    const created = await response.json() as {session_id: string; browser_token: string; state: string; authorization_url?: string};
+    const created = await readControlJSON('session_create', response) as {session_id: string; browser_token: string; state: string; authorization_url?: string};
     localStorage.setItem(storageSession, created.session_id);
     localStorage.setItem(storageToken, created.browser_token);
     localStorage.setItem(storageExam, exam.id);

@@ -87,6 +87,19 @@ func main() {
 		}
 		defer store.Close()
 	}
+	if *role != "data" && os.Getenv("BYOD_DIAGNOSTICS_ENABLED") == "true" {
+		dsn := os.Getenv("BYOD_SENTRY_DSN")
+		var diagnosticErr error
+		if os.Getenv("BYOD_DIAGNOSTICS_ALL_USERS") == "true" {
+			diagnosticErr = service.EnableDiagnosticsForAll(dsn)
+		} else {
+			diagnosticErr = service.EnableDiagnostics(dsn, os.Getenv("BYOD_DIAGNOSTIC_USER_IDS"))
+		}
+		if diagnosticErr != nil {
+			log.Fatal(diagnosticErr)
+		}
+		defer service.CloseDiagnostics()
+	}
 	if *policyFile != "" {
 		data, readErr := os.ReadFile(*policyFile)
 		if readErr != nil {
@@ -108,6 +121,9 @@ func main() {
 	// Run on startup as well as periodically: old durable sessions must expire
 	// even when their browser never sends another request after disconnecting.
 	expiryContext, stopExpiry := context.WithCancel(context.Background())
+	if os.Getenv("BYOD_DIAGNOSTIC_METRICS") == "true" {
+		service.StartDiagnosticMetrics(expiryContext)
+	}
 	expiryDone := make(chan struct{})
 	go func() { defer close(expiryDone); service.RunSessionExpiry(expiryContext) }()
 	defer func() { stopExpiry(); <-expiryDone }()

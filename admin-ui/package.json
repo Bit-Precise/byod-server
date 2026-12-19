@@ -5,7 +5,7 @@
   "scripts": {
     "generate:api": "openapi-typescript ../openapi.yaml -o src/api/generated.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/exam-policy.test.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs ../exam-ui/diagnostics.test.mjs",
     "test:ui": "playwright test",
     "build": "vite build",
     "dev": "vite"

@@ -212,22 +212,26 @@ func (s *Service) finishUserLogin(w http.ResponseWriter, r *http.Request, state,
 	if !strings.HasPrefix(state, "user-") {
 		return false
 	}
-	fail := func() { s.writeJSON(w, 401, map[string]string{"error": "oidc_login_failed"}) }
+	started := time.Now()
+	fail := func(stage string) {
+		s.countOperation(stage, started)
+		s.writeJSON(w, 401, map[string]string{"error": "oidc_login_failed"})
+	}
 	cookie, err := r.Cookie(s.stateCookieName())
 	if err != nil || s.ExamStore == nil || code == "" {
-		fail()
+		fail("oidc.missing_state")
 		return true
 	}
 	var verifier, nonce, destination string
 	err = s.ExamStore.db.QueryRowContext(r.Context(), `DELETE FROM byod_login_states WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING verifier,nonce,destination`, digestToken(state), digestToken(cookie.Value)).Scan(&verifier, &nonce, &destination)
 	if err != nil {
-		fail()
+		fail("oidc.state_mismatch")
 		return true
 	}
 	s.setUserCookie(w, s.stateCookieName(), "", -1)
 	identity, err := s.identityFromCode(r.Context(), code, verifier, nonce)
 	if err != nil {
-		fail()
+		fail("oidc.exchange_failed")
 		return true
 	}
 	u, err := s.ExamStore.ResolveIdentity(r.Context(), identity)
@@ -245,6 +249,7 @@ func (s *Service) finishUserLogin(w http.ResponseWriter, r *http.Request, state,
 		s.userError(w, err)
 		return true
 	}
+	s.countOperation("oidc.ok", started)
 	s.setUserCookie(w, s.loginCookieName(), token, 43200)
 	// All authenticated identities can land on the same control-center shell;
 	// the API applies platform/exam-admin capabilities per resource.
@@ -274,7 +279,10 @@ func (s *Service) userAuthRoute(w http.ResponseWriter, r *http.Request) bool {
 			if s.ExamStore != nil {
 				examAdmin, _ = s.ExamStore.HasExamAdmin(r.Context(), u.ID)
 			}
-			s.writeJSON(w, 200, map[string]any{"user": u, "csrf_token": s.csrfToken(token), "capabilities": map[string]bool{"platform_admin": u.PlatformAdmin, "exam_admin": examAdmin}})
+			s.writeJSON(w, 200, map[string]any{"user": u, "csrf_token": s.csrfToken(token), "capabilities": map[string]bool{
+				"platform_admin": u.PlatformAdmin, "exam_admin": examAdmin,
+				"diagnostics": s.diagnostics != nil && (s.diagnostics.allUsers || s.diagnostics.allowed[u.ID]),
+			}})
 		}
 		return true
 	case "/auth/logout":
