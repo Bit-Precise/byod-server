@@ -147,7 +147,7 @@ func TestDiagnosticAuthAndLimits(t *testing.T) {
 	checkDiagnostic(t, s, diagnosticRequest(s, diagnosticPath, native, "", randomToken(32)), 401)
 	d := s.diagnostics
 	d.mu.Lock()
-	d.grants[string(digestToken(nonce))] = diagnosticGrant{digestToken(pilotID), time.Now().Add(-time.Second)}
+	d.grants[string(digestToken(nonce))] = diagnosticGrant{sessionHash: digestToken(pilotID), expires: time.Now().Add(-time.Second)}
 	d.mu.Unlock()
 	checkDiagnostic(t, s, diagnosticRequest(s, diagnosticPath, native, "", nonce), 401)
 	for i := 0; i < 18; i++ {

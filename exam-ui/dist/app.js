@@ -39,6 +39,10 @@ class ExamDiagnostics {
     startup = document.documentElement?.dataset.startupDiagnostics === 'true';
     traces = new Set((document.documentElement?.dataset.traces || '').split(' '));
     version = navigator.userAgent.match(/\bBYODBrowser\/(\d{2,3}\.\d{1,3}\.\d{1,6}\.\d{1,5})\b/)?.[1];
+    installation = '';
+    visit = '';
+    pendingList;
+    submission;
     csrf = '';
     generation = 0;
     active = false;
@@ -85,6 +89,21 @@ class ExamDiagnostics {
             this.enabledWindow = true;
             this.step('bridge_ready');
             const params = new URLSearchParams(location.search);
+            if (this.tracing('timeline')) {
+                if (typeof event.data.installation === 'string' && /^[a-f0-9]{32}$/.test(event.data.installation))
+                    this.installation = event.data.installation;
+                try {
+                    // Only the original tab may carry a pre-login visit through Connect.
+                    const previous = sessionStorage.getItem('byod.login.visit');
+                    sessionStorage.removeItem('byod.login.visit');
+                    if (params.get('auth') === '1' && previous && /^[a-f0-9]{32}$/.test(previous))
+                        this.visit = previous;
+                }
+                catch { /* Storage may be unavailable. */ }
+                if (!this.visit)
+                    this.visit = crypto.randomUUID().replaceAll('-', '');
+            }
+            this.flushSubmission();
             if (!params.toString() && this.startup && this.tracing('startup')) {
                 this.traceStartup(event.data.processMs, event.data.bridgeMs);
             }
@@ -115,8 +134,58 @@ class ExamDiagnostics {
     tracing(group) {
         return this.enabledWindow && this.traces.has(group);
     }
+    rememberLogin() {
+        if (this.visit) {
+            try {
+                sessionStorage.setItem('byod.login.visit', this.visit);
+            }
+            catch { /* Optional. */ }
+        }
+    }
+    correlation(session = '') {
+        const headers = {};
+        if (!this.tracing('timeline'))
+            return headers;
+        if (this.installation)
+            headers['X-BYOD-Installation'] = this.installation;
+        if (this.visit)
+            headers['X-BYOD-Visit'] = this.visit;
+        if (/^[A-Za-z0-9_-]{24}$/.test(session))
+            headers['X-BYOD-Session'] = session;
+        return headers;
+    }
+    // A return from the exam may complete before /auth/me or the bridge.
+    // Never wait for either to submit, and never retry a submission.
+    submitted(session, ms) {
+        if (!this.traces.has('exam_complete') || ms < 0 || ms > 1800000)
+            return;
+        this.submission = { session, ms: Math.round(ms), csrf: this.csrf };
+        this.flushSubmission();
+    }
+    submissionAccount(account) {
+        if (this.submission && account?.capabilities?.diagnostics && account.csrf_token) {
+            this.submission.csrf = account.csrf_token;
+            this.flushSubmission();
+        }
+    }
+    flushSubmission() {
+        if (!this.submission?.csrf || !this.tracing('exam_complete'))
+            return;
+        const { session, ms, csrf } = this.submission;
+        this.submission = undefined;
+        try {
+            void fetch(this.path, {
+                method: 'POST', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+                keepalive: true, signal: AbortSignal.timeout(5000),
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf, ...this.correlation(session) },
+                body: JSON.stringify({ schema: 1, event_id: crypto.randomUUID().replaceAll('-', ''),
+                    component: 'exam_ui', stage: 'complete', reason: 'completed', browser_version: this.version, timings_ms: [ms] }),
+            }).catch(() => { });
+        }
+        catch { /* Optional. */ }
+    }
     traceStartup(processMs, bridgeMs) {
-        // Before login no cookies, IDs, referrers or breadcrumbs are allowed.
+        // Anonymous startup never sends cookies, referrers or account fields.
         if (!this.version)
             return;
         const cold = Number.isInteger(processMs) && processMs > 0 && processMs <= 120000 &&
@@ -127,12 +196,18 @@ class ExamDiagnostics {
         void fetch(this.path + '/startup', {
             method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
             referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(3500),
-            headers: { 'Content-Type': 'application/json', 'X-BYOD-Startup': '1' },
+            headers: { 'Content-Type': 'application/json', 'X-BYOD-Startup': '1', ...this.correlation() },
             body: JSON.stringify({ schema: 1, component: 'exam_ui', stage: cold ? 'startup' : 'entry',
                 reason: 'completed', browser_version: this.version, timings_ms: timings }),
         }).catch(() => { });
     }
     measure(stage, ...points) {
+        // A fast account/list response can beat the native capability handshake.
+        // Retain just the timing points until both sides have opted in.
+        if (stage === 'exam_list' && this.capable && !this.enabledWindow && this.traces.has('exam_list')) {
+            this.pendingList = points;
+            return;
+        }
         if (!this.active || !this.tracing(stage === 'exam_list' ? 'exam_list' : 'exam_start'))
             return;
         // Each operation has a fixed phase order. Never include waiting between
@@ -178,6 +253,11 @@ class ExamDiagnostics {
             return;
         this.active = true;
         void this.requestGrant();
+        if (this.pendingList) {
+            const points = this.pendingList;
+            this.pendingList = undefined;
+            this.measure('exam_list', ...points);
+        }
     }
     async requestGrant() {
         const generation = this.generation;
@@ -208,6 +288,9 @@ class ExamDiagnostics {
     }
     stop() {
         this.generation++;
+        if (this.capable)
+            this.visit = '';
+        this.pendingList = undefined;
         this.abort.abort();
         this.abort = new AbortController();
         this.active = this.capable = false;
@@ -265,7 +348,8 @@ class ExamDiagnostics {
             const ms = detail.elapsed;
             const version = this.version;
             const traceGroup = stage === 'account_lookup' || stage === 'exam_list' ? 'exam_list' :
-                ['session_create', 'config', 'session_restore', 'start', 'ticket'].includes(stage) ? 'exam_start' : '';
+                stage === 'complete' ? 'exam_complete' :
+                    ['session_create', 'config', 'session_restore', 'start', 'ticket'].includes(stage) ? 'exam_start' : '';
             const timings_ms = traceGroup && this.tracing(traceGroup) && ms !== undefined && ms >= 0 && ms <= 1800000 ?
                 [Math.round(ms)] : undefined;
             if (!this.active) {
@@ -275,7 +359,7 @@ class ExamDiagnostics {
                     void fetch(this.path + '/startup', {
                         method: 'POST', credentials: 'omit', redirect: 'error',
                         referrerPolicy: 'no-referrer', cache: 'no-store',
-                        headers: { 'Content-Type': 'application/json', 'X-BYOD-Startup': '1' },
+                        headers: { 'Content-Type': 'application/json', 'X-BYOD-Startup': '1', ...this.correlation() },
                         signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(3500)]),
                         body: JSON.stringify({ schema: 1, component: 'exam_ui', stage, reason, browser_version: version, timings_ms }),
                     }).then(async (response) => {
@@ -312,7 +396,7 @@ class ExamDiagnostics {
             method: 'POST', credentials: 'same-origin', cache: 'no-store',
             redirect: 'error', referrerPolicy: 'no-referrer',
             signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(5000)]),
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf }, body,
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf, ...this.correlation(currentSessionID) }, body,
         });
     }
     async drain(generation) {
@@ -689,6 +773,7 @@ function showEnded(text = 'The exam is complete. This student cannot enter it ag
             .then(account => {
             if (typeof account?.csrf_token === 'string' && account.csrf_token) {
                 accountCSRF = account.csrf_token;
+                diagnostics.submissionAccount(account);
                 logout.hidden = false;
             }
         }).catch(() => { });
@@ -741,6 +826,7 @@ async function completeCurrent(reason = 'manual') {
     if (!config || !currentSessionID)
         return false;
     const token = localStorage.getItem(storageToken) || '';
+    const began = performance.now();
     try {
         const response = await controlRequest('complete', new URL(`/v1/exams/${config.exam.id}/complete`, serviceOrigin), {
             method: 'POST',
@@ -754,6 +840,8 @@ async function completeCurrent(reason = 'manual') {
         }
         if (!response.ok && response.status !== 410)
             return false;
+        if (response.ok)
+            diagnostics.submitted(currentSessionID, performance.now() - began);
     }
     catch {
         return false;
@@ -982,6 +1070,7 @@ async function bootstrap(target) {
         if (!response.ok)
             throw new Error('exam session creation failed');
         const created = await readControlJSON('session_create', response);
+        currentSessionID = created.session_id;
         diagnostics.measure('session_create', createAt, performance.now());
         localStorage.setItem(storageSession, created.session_id);
         localStorage.setItem(storageToken, created.browser_token);
@@ -1034,6 +1123,7 @@ async function bootstrap(target) {
     }
 }
 function beginConnectLogin() {
+    diagnostics.rememberLogin();
     diagnostics.stop();
     const destination = embeddedInBrowserShell ?
         'grips://exam.cs.ac.cn/?auth=1' : `${serviceOrigin}/?auth=1`;
@@ -1167,6 +1257,7 @@ async function selectExam(exam) {
         if (!response.ok)
             throw new Error('exam session creation failed');
         const created = await readControlJSON('session_create', response);
+        currentSessionID = created.session_id;
         diagnostics.measure('session_create', createAt, performance.now());
         localStorage.setItem(storageSession, created.session_id);
         localStorage.setItem(storageToken, created.browser_token);

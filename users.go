@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS byod_exam_admins(
  PRIMARY KEY(exam_id,user_id));
 CREATE TABLE IF NOT EXISTS byod_user_sessions(
  token_hash BYTEA PRIMARY KEY, user_id TEXT NOT NULL REFERENCES byod_users(id), expires_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE IF NOT EXISTS byod_trace_links(
+ trace_id TEXT PRIMARY KEY, user_id TEXT REFERENCES byod_users(id) ON DELETE CASCADE,
+ installation_id TEXT NOT NULL, visit TEXT NOT NULL, exam_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+ operation TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, occurred_at TIMESTAMPTZ NOT NULL);
+CREATE INDEX IF NOT EXISTS byod_trace_user_idx ON byod_trace_links(user_id,occurred_at DESC);
+CREATE INDEX IF NOT EXISTS byod_trace_time_idx ON byod_trace_links(occurred_at);
+CREATE INDEX IF NOT EXISTS byod_trace_install_idx ON byod_trace_links(installation_id) WHERE user_id IS NULL;
+CREATE INDEX IF NOT EXISTS byod_trace_visit_idx ON byod_trace_links(visit) WHERE visit<>'';
 CREATE TABLE IF NOT EXISTS byod_trace_settings(
  singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK(singleton), settings JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS byod_login_states(

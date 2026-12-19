@@ -10,6 +10,15 @@ Helm 的 `diagnostics.enabled` 与 `diagnostics.metrics` 分别控制故障转�
 
 安装及登录前事件只接受指定版本的枚举，拒绝 Cookie、Authorization、Referer 和自定义字段。安装阶段的正常结果使用 info 级别，故障使用 error。该入口由服务端生成事件编号，不能作为可信安装量凭据。升级版本时须同步更新 `diagnostics.go` 中登录前版本白名单、OpenAPI 和测试。已登录的考试诊断需要用户会话和 CSRF 或短期诊断凭证。普通考试窗口可用 `--byod-disable-diagnostics` 关闭。运行 `node --test exam-ui/diagnostics.test.mjs` 验证实际嵌入的考试壳。
 
+## 用户行为时间线
+
+平台管理员从 [用户管理](https://exam.cs.ac.cn/admin/users) 搜索用户，点「时间线」查看最近 30 天的记录。单用户地址为 `/admin/users/{userId}/timeline`。接口 `GET /admin/api/users/{userId}/timeline?page=1` 每页最多 100 条，时间倒序，按 `has_more` 翻页。只允许平台管理员查看当前身份提供方的用户。
+
+- 在 [性能追踪](https://exam.cs.ac.cn/admin/traces) 控制「交卷」和「用户行为时间线」。全量诊断模式才关联用户。关闭关联后不再为新 Trace 附加账号、安装和作答标识，已记录的审计和历史索引保留。
+- 控制面按登录账号生成 Sentry 用户编号。使用 `user.id` 查询该账号的 Trace。安装器与 Grips 桥用同一个随机安装编号，服务端只向 Sentry 发送派生的 `installation_id`。同一台机器的安装事件可能出现在多个账号的时间线中。启动事件需通过同一标签页的临时编号关联，换账号时清除。安装记录和启动信号不能证明使用者身份。
+- 考试事件用服务端核验后的 `exam.id` 和 `attempt.id` 关联，原始会话编号不发送到 Sentry。每次操作各有独立 Trace。交卷耗时为浏览器收到响应前的等待时间，实际交卷以服务端记录为准。页面审计记录打开和离开，首次答题还需要考试源站提供事件。
+- PostgreSQL 的 `byod_trace_links` 只索引 Sentry 入口接收的 Trace，按 30 天窗口展示，转发工作线程按小时清理过期索引。Sentry 采样、过滤或过期可能导致链接没有数据。URL 和页面内容均不写入此索引。未升级客户端的历史 Trace 无法反向绑定。
+
 ## 启动
 
 ```bash

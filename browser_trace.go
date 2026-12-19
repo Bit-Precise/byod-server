@@ -16,7 +16,7 @@ import (
 // worker. Store only the global selection, never account or exam identifiers.
 type traceSettings map[string]bool
 
-var traceGroups = [...]string{"installer", "startup", "login", "exam_list", "exam_start", "xhttp", "crash"}
+var traceGroups = [...]string{"installer", "startup", "login", "exam_list", "exam_start", "xhttp", "crash", "exam_complete", "timeline"}
 
 func defaultTraces() traceSettings {
 	out := traceSettings{}
@@ -117,6 +117,8 @@ func (e diagnostic) plan() tracePlan {
 		return tracePlan{"login", "browser.login", "BYOD Connect login", []string{"authorization", "exchange", "session"}}
 	case "exam_ui":
 		switch e.Stage {
+		case "complete":
+			return tracePlan{"exam_complete", "exam.complete", "BYOD exam submission", []string{"request"}}
 		case "startup":
 			return tracePlan{"startup", "browser.startup", "BYOD Browser startup", []string{"process_to_bridge", "bridge_to_shell"}}
 		case "entry":
@@ -260,16 +262,16 @@ func (e diagnostic) transaction(release, env string) []byte {
 	enc := json.NewEncoder(&b)
 	_ = enc.Encode(map[string]any{"event_id": id, "sent_at": time.Now().UTC()})
 	_ = enc.Encode(map[string]string{"type": "transaction"})
-	_ = enc.Encode(map[string]any{"event_id": id, "type": "transaction", "platform": "native", "transaction": t.plan.name,
+	_ = enc.Encode(e.annotate(map[string]any{"event_id": id, "type": "transaction", "platform": "native", "transaction": t.plan.name,
 		"transaction_info": map[string]string{"source": "custom"}, "start_timestamp": start, "timestamp": end,
 		"environment": env, "release": release, "tags": map[string]string{"component": e.Component, "scenario": t.plan.group, "stage": e.Stage, "reason": e.Reason, "browser_version": e.Version},
-		"contexts": map[string]any{"trace": root}, "spans": spans})
+		"contexts": map[string]any{"trace": root}, "spans": spans}))
 	return b.Bytes()
 }
 
 // Authorization time includes user interaction at Connect. Only a valid,
 // one-time browser login state can complete this measurement.
-func (s *Service) traceLogin(began, callback, exchanged time.Time, result string) {
+func (s *Service) traceLogin(began, callback, exchanged time.Time, result, user string) {
 	d := s.diagnostics
 	if began.IsZero() || !d.traceEnabled("login") || !d.allUsers {
 		return
@@ -286,7 +288,7 @@ func (s *Service) traceLogin(began, callback, exchanged time.Time, result string
 	if err != nil {
 		return
 	}
-	e := diagnostic{Component: "oidc", Stage: "login", Reason: result, ID: strings.ReplaceAll(id, "-", ""), Times: ms, received: now}
+	e := diagnostic{link: journey{user: user}, Component: "oidc", Stage: "login", Reason: result, ID: strings.ReplaceAll(id, "-", ""), Times: ms, received: now}
 	if len(d.queue) >= cap(d.queue)/2 {
 		return
 	}

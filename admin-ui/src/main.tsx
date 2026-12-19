@@ -129,6 +129,7 @@ type AdminRoute = {
   section: Section;
   examId?: string;
   sessionId?: string;
+  timelineUser?: string;
   modal?: "new-exam" | "edit-exam" | "add-student" | "session";
 };
 
@@ -150,6 +151,9 @@ function parseRoute(pathname: string): AdminRoute {
     if (["exams", "users", "students", "sessions", "audit", "traces"].includes(parts[0])) {
       return { section: parts[0] as Section };
     }
+  }
+  if (parts[0] === "users" && parts.length === 3 && parts[2] === "timeline") {
+    return { section: "users", timelineUser: parts[1] };
   }
   if (parts[0] === "exams") {
     if (parts[1] === "new" && parts.length === 2) return { section: "exams", modal: "new-exam" };
@@ -174,6 +178,7 @@ function parseRoute(pathname: string): AdminRoute {
 
 function routePath(route: AdminRoute): string {
   const encode = (value: string) => encodeURIComponent(value);
+  if (route.timelineUser) return `/admin/users/${encode(route.timelineUser)}/timeline`;
   if (route.section === "overview") return "/admin/";
   if (route.modal === "new-exam") return "/admin/exams/new";
   if (route.section === "exams") {
@@ -278,6 +283,7 @@ function App() {
   const [participants, setParticipants] = useState<{ examId: string; students: Student[]; admins: ExamAdmin[] } | null>(null);
   const [participantsRevision, setParticipantsRevision] = useState(0);
   const [users, setUsers] = useState<components["schemas"]["User"][]>([]);
+  const [usersQuery, setUsersQuery] = useState("");
   const [usersPage, setUsersPage] = useState(1);
   const [usersTotal, setUsersTotal] = useState(0);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -347,13 +353,13 @@ function App() {
   }, []);
   const loadUsers = useCallback(async () => {
     const result = await api.GET("/admin/api/users", {
-      params: { query: { page: usersPage, page_size: USERS_PAGE_SIZE } },
+      params: { query: { page: usersPage, page_size: USERS_PAGE_SIZE, q: usersQuery || undefined } },
     });
     if (!result.error) {
       setUsers((result.data || []) as components["schemas"]["User"][]);
       setUsersTotal(Number(result.response.headers.get("X-Total-Count") || 0));
     }
-  }, [usersPage]);
+  }, [usersPage, usersQuery]);
   const refresh = useCallback(async () => {
     setBusy(true);
     setError("");
@@ -592,7 +598,7 @@ function App() {
               }
             />
           )}
-          {section === "users" && <UsersPage users={users} page={usersPage} total={usersTotal} onPageChange={setUsersPage} onRefresh={() => void loadUsers()} />}
+          {section === "users" && <UsersPage query={usersQuery} onSearch={q => { setUsersQuery(q); setUsersPage(1); }} onTimeline={user?.platform_admin ? id => navigate({section: "users", timelineUser: id}) : undefined} users={users} page={usersPage} total={usersTotal} onPageChange={setUsersPage} onRefresh={() => void loadUsers()} />}
           {section === "students" && (
               <StudentsPage
               exams={exams}
@@ -636,6 +642,10 @@ function App() {
           )}
         </main>
       </div>
+      {route.timelineUser && user?.platform_admin && (
+        <UserTimeline key={route.timelineUser} id={route.timelineUser}
+          onClose={() => navigate({section: "users"})} />
+      )}
       <ExamDialog
         open={examDialogOpen}
         exam={editingExam}
@@ -710,6 +720,8 @@ const traceRows: [keyof TraceSettings, string, string][] = [
   ["login", "Connect 登录", "授权等待、令牌交换和登录会话创建"],
   ["exam_list", "考试列表", "账号查询和列表加载"],
   ["exam_start", "开始考试", "创建考试会话、确认开始、获取票据和下发策略"],
+  ["exam_complete", "交卷", "提交请求的耗时和异常，交卷结果以考试审计为准"],
+  ["timeline", "用户行为时间线", "关联安装实例、账号与作答记录。关闭后停止关联新 Trace，保留历史记录和考试审计。"],
   ["xhttp", "XHTTP 隧道", "下载通道、首个上传包和 VLESS 响应"],
   ["crash", "浏览器崩溃", "考试诊断开始到进程或渲染器崩溃的时间"],
 ];
@@ -1499,7 +1511,95 @@ function StudentsPage({
   );
 }
 
-function UsersPage({users, page, total, onPageChange, onRefresh}: {users: components["schemas"]["User"][]; page: number; total: number; onPageChange: (page: number) => void; onRefresh: () => void}) {
+type Timeline = components["schemas"]["UserTimeline"];
+const timelineLabels: Record<string, string> = {
+  "installer.install": "安装浏览器", "browser.startup": "启动浏览器", "browser.entry": "打开考试入口",
+  "browser.login": "Connect 登录", "exam.list": "加载考试列表", "exam.session_create": "打开考试",
+  "exam.start": "请求开始考试", "exam.complete": "提交请求", "xhttp.connect": "建立考试隧道",
+  "renderer.crash": "页面进程崩溃", "browser.crash": "浏览器崩溃",
+  attempt_created: "创建作答会话", authentication_succeeded: "身份验证成功", exam_started: "考试开始",
+  exam_entered: "考试策略已生效", exam_left: "离开考试", page_navigation: "页面访问",
+  page_redirect: "页面重定向", exam_completed: "已交卷", exam_ended: "考试到时结束",
+  session_expired: "会话心跳超时", exam_completed_elsewhere: "已在其他会话交卷",
+};
+const timelineResults: Record<string, string> = {
+  completed: "成功", committed: "已打开", failed: "失败", redirect: "重定向", cancelled: "已取消",
+  timeout: "超时", network: "网络异常", outcome_unknown: "结果待核对", exchange_failed: "授权失败",
+  background: "切到后台", tab_closed: "关闭标签页", renderer_gone: "页面进程退出",
+  expired: "已到期", control_page: "返回考试入口", policy_cleared: "策略已清除",
+};
+
+function UserTimeline({ id, onClose }: {id: string; onClose: () => void}) {
+  const [page, setPage] = useState(1);
+  const [reload, setReload] = useState(0);
+  const [data, setData] = useState<Timeline>();
+  const [name, setName] = useState(id);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    setError(false);
+    setData(undefined);
+    void api.GET("/admin/api/users/{userId}", {params:{path:{userId:id}}, signal})
+      .then(({data}) => { if (data && !signal.aborted) setName(profileLabel(data)); })
+      .catch(() => {});
+    void api.GET("/admin/api/users/{userId}/timeline", {
+      params: {path: {userId:id}, query: {page}}, signal,
+    }).then(({data}) => {
+      if (signal.aborted) return;
+      if (!data) setError(true);
+      else setData(data);
+    }).catch(() => { if (!signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [page, reload, id]);
+
+  return <AppDialog open title={`用户行为时间线 · ${name}`} onClose={onClose} className="sm:max-w-3xl"
+    description="最近 30 天，按最新时间排列。安装记录属于这台电脑上的安装实例，共用设备可能有多位使用者。">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-xs text-slate-500">Sentry 用户编号 <code className="select-all break-all">{data?.sentry_user || "—"}</code></span>
+      <Button variant="outline" size="sm" onClick={() => setReload(v => v+1)}><RefreshCw />刷新</Button>
+    </div>
+    {error ? <p role="alert">无法加载时间线，请检查平台管理员权限或重试。</p> :
+      !data ? <Skeleton className="h-40" /> : !data.events.length ? <p className="py-8 text-center text-slate-500">本页暂无记录</p> :
+      <ol className="max-h-[55vh] overflow-y-auto pr-2" key={page}>
+        {data.events.map((item,i) => {
+          const trace = item.trace_id;
+          const label = timelineLabels[item.operation] || item.operation;
+          const at = new Date(item.at);
+          const href = trace && /^[0-9a-f]{32}$/.test(trace) ?
+            `https://sentry.nj.cs.ac.cn:10062/organizations/sentry/explore/traces/trace/${trace}/?project=2&timestamp=${at.getTime()/1000}` : undefined;
+          return <li key={trace || i} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 py-3 text-sm">
+            <time dateTime={item.at} className="w-32 text-xs tabular-nums text-slate-500">
+              {at.toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false})}
+            </time>
+            <div className="min-w-44 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{label}</span>
+                {item.result && <Badge variant={["completed","committed"].includes(item.result) ? "success" : trace ? "warning" : "secondary"}>
+                  {timelineResults[item.result] || item.result}
+                </Badge>}
+                {item.duration_ms != null && <span className="text-xs tabular-nums text-slate-500">{item.duration_ms} ms</span>}
+              </div>
+              <div className="mt-1 flex flex-wrap gap-x-2 break-all text-xs text-slate-500">
+                {item.exam_id && <span title={item.exam_id}>{item.exam_name || item.exam_id}</span>}
+                {item.attempt_id && <span title={item.attempt_id}>作答 {item.attempt_id.slice(0,8)}</span>}
+                {item.installation_id && <span title={item.installation_id}>安装 {item.installation_id.slice(0,8)}</span>}
+              </div>
+            </div>
+            {href && <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">查看 Trace ↗</a>}
+            {item.session_id && <a href={`/admin/sessions/${encodeURIComponent(item.session_id)}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">会话审计 ↗</a>}
+          </li>;
+        })}
+      </ol>}
+    <div className="flex items-center justify-end gap-3 text-sm">
+      <Button size="sm" variant="outline" disabled={page===1} onClick={() => setPage(p=>p-1)}>上一页</Button>
+      第 {page} 页
+      <Button size="sm" variant="outline" disabled={!data?.has_more} onClick={() => setPage(p=>p+1)}>下一页</Button>
+    </div>
+  </AppDialog>;
+}
+
+function UsersPage({users, page, total, onPageChange, onRefresh, onTimeline, query, onSearch}: {query:string; onSearch:(text:string)=>void; onTimeline?: (id: string) => void; users: components["schemas"]["User"][]; page: number; total: number; onPageChange: (page: number) => void; onRefresh: () => void}) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [platformAdmin, setPlatformAdmin] = useState(false);
@@ -1523,7 +1623,15 @@ function UsersPage({users, page, total, onPageChange, onRefresh}: {users: compon
       <label className="flex items-center gap-2 rounded-md border px-3 text-sm"><input type="checkbox" checked={platformAdmin} onChange={e=>setPlatformAdmin(e.target.checked)} />平台管理员</label>
       <Button type="submit" disabled={saving}>{saving ? "添加中…" : "添加用户"}</Button>
     </form></CardContent></Card>
-    <Card><CardHeader><CardTitle>用户目录</CardTitle><CardDescription>平台管理员是全局能力；考试管理员在每场考试单独配置；普通用户可以同时具备考试管理员或平台管理员能力。昵称和头像来自 OIDC，用户每次登录后会同步。</CardDescription></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>OIDC 昵称</TableHead><TableHead>邮箱</TableHead><TableHead>OIDC Subject</TableHead><TableHead>平台能力</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{users.map(user=><TableRow key={user.id}><TableCell><div className="flex items-center gap-3"><Avatar><AvatarImage src={user.picture || undefined} /><AvatarFallback>{profileInitial(user)}</AvatarFallback></Avatar><div><div className="font-medium">{profileLabel(user)}</div><div className="font-mono text-[11px] text-slate-400">{user.id}</div></div></div></TableCell><TableCell>{user.nickname || "—"}</TableCell><TableCell>{user.email || "—"}</TableCell><TableCell className="max-w-xs truncate font-mono text-xs text-slate-500">{user.subject || "尚未登录绑定"}</TableCell><TableCell><Badge variant={user.platform_admin ? "warning" : "secondary"}>{user.platform_admin ? "平台管理员" : "普通用户"}</Badge></TableCell><TableCell><Badge variant={user.enabled ? "success" : "destructive"}>{user.enabled ? "启用" : "停用"}</Badge></TableCell><TableCell><div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={()=>void update(user,{enabled:!user.enabled})}>{user.enabled ? "停用" : "启用"}</Button>{user.subject && <Button size="sm" variant="ghost" onClick={()=>void update(user,{platform_admin:!user.platform_admin})}>{user.platform_admin ? "取消平台管理员" : "设为平台管理员"}</Button>}</div></TableCell></TableRow>)}{!users.length&&<TableRow><TableCell colSpan={7} className="py-14 text-center text-slate-500">暂无用户</TableCell></TableRow>}</TableBody></Table></CardContent><div className="flex items-center justify-between border-t px-4 py-3 text-sm text-slate-500"><span>{total ? `第 ${(page - 1) * USERS_PAGE_SIZE + 1}–${Math.min(page * USERS_PAGE_SIZE, total)} 条，共 ${total} 条` : "暂无用户"}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft />上一页</Button><span>第 {page} 页</span><Button size="sm" variant="outline" disabled={page * USERS_PAGE_SIZE >= total} onClick={() => onPageChange(page + 1)}>下一页<ChevronRight /></Button></div></div></Card>
+    <form className="mb-4 flex gap-2" onSubmit={event => {
+      event.preventDefault();
+      onSearch(String(new FormData(event.currentTarget).get("query") || "").trim());
+    }}>
+      <Input key={query} name="query" type="search" aria-label="搜索用户" placeholder="搜索姓名、昵称、邮箱或 OIDC Subject" defaultValue={query} />
+      <Button type="submit" variant="outline"><Search />搜索</Button>
+      {query && <Button type="reset" variant="ghost" onClick={() => onSearch("")}>清除</Button>}
+    </form>
+    <Card><CardHeader><CardTitle>用户目录</CardTitle><CardDescription>平台管理员是全局能力；考试管理员在每场考试单独配置；普通用户可以同时具备考试管理员或平台管理员能力。昵称和头像来自 OIDC，用户每次登录后会同步。</CardDescription></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>OIDC 昵称</TableHead><TableHead>邮箱</TableHead><TableHead>OIDC Subject</TableHead><TableHead>平台能力</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{users.map(user=><TableRow key={user.id}><TableCell><div className="flex items-center gap-3"><Avatar><AvatarImage src={user.picture || undefined} /><AvatarFallback>{profileInitial(user)}</AvatarFallback></Avatar><div><div className="font-medium">{profileLabel(user)}</div><div className="font-mono text-[11px] text-slate-400">{user.id}</div></div></div></TableCell><TableCell>{user.nickname || "—"}</TableCell><TableCell>{user.email || "—"}</TableCell><TableCell className="max-w-xs truncate font-mono text-xs text-slate-500">{user.subject || "尚未登录绑定"}</TableCell><TableCell><Badge variant={user.platform_admin ? "warning" : "secondary"}>{user.platform_admin ? "平台管理员" : "普通用户"}</Badge></TableCell><TableCell><Badge variant={user.enabled ? "success" : "destructive"}>{user.enabled ? "启用" : "停用"}</Badge></TableCell><TableCell><div className="flex justify-end gap-1">{onTimeline && <Button size="sm" variant="outline" onClick={() => onTimeline(user.id)}><Activity />时间线</Button>}<Button size="sm" variant="ghost" onClick={()=>void update(user,{enabled:!user.enabled})}>{user.enabled ? "停用" : "启用"}</Button>{user.subject && <Button size="sm" variant="ghost" onClick={()=>void update(user,{platform_admin:!user.platform_admin})}>{user.platform_admin ? "取消平台管理员" : "设为平台管理员"}</Button>}</div></TableCell></TableRow>)}{!users.length&&<TableRow><TableCell colSpan={7} className="py-14 text-center text-slate-500">暂无用户</TableCell></TableRow>}</TableBody></Table></CardContent><div className="flex items-center justify-between border-t px-4 py-3 text-sm text-slate-500"><span>{total ? `第 ${(page - 1) * USERS_PAGE_SIZE + 1}–${Math.min(page * USERS_PAGE_SIZE, total)} 条，共 ${total} 条` : "暂无用户"}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft />上一页</Button><span>第 {page} 页</span><Button size="sm" variant="outline" disabled={page * USERS_PAGE_SIZE >= total} onClick={() => onPageChange(page + 1)}>下一页<ChevronRight /></Button></div></div></Card>
   </>;
 }
 function StudentRow({

@@ -18,6 +18,16 @@ paths:
           description: Redirect to the configured OIDC authorization endpoint
           headers:
             Location: {schema: {type: string, format: uri}}
+  /admin/api/users/{userId}/timeline:
+    get:
+      operationId: getUserTimeline
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      responses:
+        '200': {description: Latest 30 days of traces and audit events in reverse time order, content: {application/json: {schema: {$ref: '#/components/schemas/UserTimeline'}}}}
+        '403': {description: Platform administrator required}
+        '404': {description: User not found}
   /admin/api/trace-settings:
     get:
       operationId: getTraceSettings
@@ -96,8 +106,10 @@ paths:
     post:
       operationId: acceptStartupDiagnostic
       security: []
-      description: Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. No cookies, credentials, client identifiers or URLs.
+      description: Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. Only opaque random installation and tab visit hints are accepted. No cookies, credentials or URLs.
       parameters:
+        - {name: X-BYOD-Installation, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+        - {name: X-BYOD-Visit, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
         - {name: X-BYOD-Setup, in: header, schema: {type: string, enum: ['1', '2']}}
         - {name: X-BYOD-Setup-Trace, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       requestBody:
@@ -132,6 +144,9 @@ paths:
   /v1/browser/diagnostics/grant:
     post:
       operationId: issueDiagnosticGrant
+      parameters:
+        - {name: X-BYOD-Installation, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+        - {name: X-BYOD-Visit, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       description: Requires an eligible account, exact exam Origin and CSRF. Grant expires in 30 minutes.
       security: [{userSession: [], csrf: []}]
       requestBody:
@@ -155,6 +170,10 @@ paths:
   /v1/browser/diagnostics:
     post:
       operationId: acceptBrowserDiagnostic
+      parameters:
+        - {name: X-BYOD-Installation, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+        - {name: X-BYOD-Visit, in: header, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+        - {name: X-BYOD-Session, in: header, schema: {type: string, pattern: '^[A-Za-z0-9_-]{24}$'}}
       description: Maximum 8192 bytes. Exam UI uses the same-origin session and CSRF. Native clients use only the diagnostic grant.
       security: [{userSession: [], csrf: []}, {diagnosticGrant: []}]
       requestBody:
@@ -214,10 +233,33 @@ paths:
 components:
   securitySchemes: {adminToken: {type: apiKey, in: header, name: X-Admin-Token}, userSession: {type: apiKey, in: cookie, name: __Host-byod_user}, browserToken: {type: http, scheme: bearer}, csrf: {type: apiKey, in: header, name: X-CSRF-Token}, diagnosticGrant: {type: apiKey, in: header, name: Authorization, description: Diagnostic followed by a space and the grant nonce}}
   schemas:
+    UserTimeline:
+      type: object
+      required: [events, has_more, sentry_user]
+      properties:
+        has_more: {type: boolean}
+        sentry_user: {type: string}
+        events:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [at, operation]
+            properties:
+              at: {type: string, format: date-time}
+              operation: {type: string}
+              result: {type: string}
+              duration_ms: {type: integer}
+              trace_id: {type: string}
+              installation_id: {type: string}
+              exam_id: {type: string}
+              exam_name: {type: string}
+              attempt_id: {type: string}
+              session_id: {type: string}
     TraceSettings:
       type: object
       additionalProperties: false
-      required: [installer, startup, login, exam_list, exam_start, xhttp, crash]
+      required: [installer, startup, login, exam_list, exam_start, xhttp, crash, exam_complete, timeline]
       properties:
         installer: {type: boolean}
         startup: {type: boolean}
@@ -226,6 +268,8 @@ components:
         exam_start: {type: boolean}
         xhttp: {type: boolean}
         crash: {type: boolean}
+        exam_complete: {type: boolean}
+        timeline: {type: boolean}
     BrowserDiagnostic:
       type: object
       additionalProperties: false

@@ -68,6 +68,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/api/users/{userId}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getUserTimeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/api/trace-settings": {
         parameters: {
             query?: never;
@@ -411,7 +427,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. No cookies, credentials, client identifiers or URLs. */
+        /** @description Release-only installer lifecycle or pre-login exam shell fault. The v2 installer can return a server-issued trace handle. Only opaque random installation and tab visit hints are accepted. No cookies, credentials or URLs. */
         post: operations["acceptStartupDiagnostic"];
         delete?: never;
         options?: never;
@@ -650,6 +666,23 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        UserTimeline: {
+            has_more: boolean;
+            sentry_user: string;
+            events: {
+                /** Format: date-time */
+                at: string;
+                operation: string;
+                result?: string;
+                duration_ms?: number;
+                trace_id?: string;
+                installation_id?: string;
+                exam_id?: string;
+                exam_name?: string;
+                attempt_id?: string;
+                session_id?: string;
+            }[];
+        };
         TraceSettings: {
             installer: boolean;
             startup: boolean;
@@ -658,6 +691,8 @@ export interface components {
             exam_start: boolean;
             xhttp: boolean;
             crash: boolean;
+            exam_complete: boolean;
+            timeline: boolean;
         };
         BrowserDiagnostic: {
             /** @enum {integer} */
@@ -1025,6 +1060,44 @@ export interface operations {
             302: {
                 headers: {
                     Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getUserTimeline: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Latest 30 days of traces and audit events in reverse time order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserTimeline"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User not found */
+            404: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -1749,6 +1822,8 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-BYOD-Installation"?: string;
+                "X-BYOD-Visit"?: string;
                 "X-BYOD-Setup"?: "1" | "2";
                 "X-BYOD-Setup-Trace"?: string;
             };
@@ -1816,7 +1891,10 @@ export interface operations {
     issueDiagnosticGrant: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-BYOD-Installation"?: string;
+                "X-BYOD-Visit"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1871,7 +1949,11 @@ export interface operations {
     acceptBrowserDiagnostic: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-BYOD-Installation"?: string;
+                "X-BYOD-Visit"?: string;
+                "X-BYOD-Session"?: string;
+            };
             path?: never;
             cookie?: never;
         };

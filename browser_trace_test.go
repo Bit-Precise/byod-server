@@ -14,6 +14,7 @@ import (
 )
 
 type perfEvent struct {
+	User     map[string]string
 	Type     string
 	ID       string `json:"event_id"`
 	Contexts struct {
@@ -184,7 +185,7 @@ func TestPostgresTraceSettingsAndLogin(t *testing.T) {
 		t.Fatal("settings did not persist")
 	}
 	html := checkDiagnostic(t, s, httptest.NewRequest("GET", "/", nil), 200).Body.String()
-	if !strings.Contains(html, `data-traces="installer startup login exam_list exam_start crash"`) {
+	if !strings.Contains(html, `data-traces="installer startup login exam_list exam_start crash exam_complete timeline"`) {
 		t.Fatal("incorrect settings in HTML")
 	}
 	s.DevAuth = true
@@ -201,7 +202,7 @@ func TestPostgresTraceSettingsAndLogin(t *testing.T) {
 		t.Fatalf("login failed %d", w.Code)
 	}
 	tx := read()
-	if tx.Contexts.Trace.Op != "browser.login" || len(tx.Spans) != 3 {
+	if tx.Contexts.Trace.Op != "browser.login" || len(tx.Spans) != 3 || !diagnosticID.MatchString(tx.User["id"]) {
 		t.Fatal("login timings")
 	}
 }

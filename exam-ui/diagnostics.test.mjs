@@ -325,3 +325,52 @@ test('opt out and individual switches suppress successful timings without suppre
   assert.equal(s.events.length,1);
   assert.equal(s.events[0].timings_ms,undefined);
 });
+
+test('a fast list waits for trusted capability and keeps installation separate from the body',async()=>{
+  const s=shell(true,'',[json(auth),json([])],'startup exam_list timeline');
+  await tick();
+  assert.equal(s.events.length,0);
+  const installation='f'.repeat(32);
+  s.handshake(true,undefined,bridge,{installation,processMs:60,bridgeMs:2});
+  await tick();
+  assert.deepEqual(s.events.map(e=>e.stage),['startup','exam_list']);
+  for (const r of [...s.requests,...s.grants]) {
+    assert.equal(r.headers['X-BYOD-Installation'],installation);
+    assert.match(r.headers['X-BYOD-Visit'],/^[0-9a-f]{32}$/);
+    assert.equal(r.headers['X-BYOD-Visit'],s.requests[0].headers['X-BYOD-Visit']);
+    assert.ok(!r.body.includes(installation));
+  }
+  s.diagnostics.account({...auth,csrf_token:'rotated'});
+  assert.equal(s.grants.at(-1).headers['X-BYOD-Visit'],undefined);
+});
+
+test('successful submission is sent once even when the native bridge is late',async()=>{
+  const s=shell(true,'?violation=background',[],'exam_complete timeline');
+  const id='x'.repeat(24);
+  s.diagnostics.submitted(id,11.2);
+  s.diagnostics.submissionAccount(auth);
+  assert.equal(s.events.length,0);
+  s.handshake(true,undefined,bridge,{installation:'not-valid'});
+  s.diagnostics.submissionAccount(auth);
+  assert.equal(s.events.length,1);
+  assert.equal(s.events[0].stage,'complete');
+  assert.deepEqual(s.events[0].timings_ms,[11]);
+  assert.equal(s.requests[0].headers['X-BYOD-Session'],id);
+  assert.equal(s.requests[0].headers['X-BYOD-Installation'],undefined);
+  assert.ok(!s.requests[0].body.includes(id));
+  assert.equal(s.requests[0].keepalive,true);
+});
+
+test('user correlation can be disabled independently of submission timings',async()=>{
+  const s=shell(true,'?violation=background',[],'exam_complete');
+  s.handshake(true,undefined,bridge,{installation:'d'.repeat(32)});
+  s.diagnostics.account(auth);
+  s.showReady(target,config,'x'.repeat(24));
+  s.queue.push(json({state:'ended'}),json(auth));
+  assert.equal(await s.completeCurrent(),true);
+  await tick();
+  assert.equal(s.events.length,1);
+  assert.equal(s.requests[0].headers['X-BYOD-Session'],undefined);
+  assert.equal(s.requests[0].headers['X-BYOD-Installation'],undefined);
+  assert.equal(s.requests[0].headers['X-BYOD-Visit'],undefined);
+});

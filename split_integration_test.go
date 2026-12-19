@@ -54,7 +54,7 @@ func newSplitFixture(t *testing.T) *splitFixture {
 	if err := store.SetParticipant(ctx, exam.ID, f.user.ID, true, f.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.session = &Session{ID: randomToken(18), ExamID: exam.ID, Subject: *f.user.Subject, State: "active", BrowserToken: randomToken(32), CreatedAt: time.Now().Unix(), LastSeenAt: time.Now().Add(-time.Minute).Unix()}
+	f.session = &Session{ID: randomToken(18), AttemptID: randomToken(18), BrowserSessionID: randomToken(18), ExamID: exam.ID, Subject: *f.user.Subject, State: "active", BrowserToken: randomToken(32), CreatedAt: time.Now().Unix(), LastSeenAt: time.Now().Add(-time.Minute).Unix()}
 	f.control.sessions[f.session.ID] = f.session
 	if err := store.SaveSession(ctx, f.session); err != nil {
 		t.Fatal(err)

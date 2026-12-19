@@ -238,8 +238,9 @@ func (s *Service) finishUserLogin(w http.ResponseWriter, r *http.Request, state,
 	identity, err := s.identityFromCode(r.Context(), code, verifier, nonce)
 	exchanged := time.Now()
 	result := "exchange_failed"
+	var traceUser string
 	if traceStarted != nil {
-		defer func() { s.traceLogin(*traceStarted, started, exchanged, result) }()
+		defer func() { s.traceLogin(*traceStarted, started, exchanged, result, traceUser) }()
 	}
 	if err != nil {
 		fail("oidc.exchange_failed")
@@ -261,6 +262,7 @@ func (s *Service) finishUserLogin(w http.ResponseWriter, r *http.Request, state,
 		s.userError(w, err)
 		return true
 	}
+	traceUser = u.ID
 	result = "completed"
 	s.countOperation("oidc.ok", started)
 	s.setUserCookie(w, s.loginCookieName(), token, 43200)
@@ -453,6 +455,10 @@ func (s *Service) globalUserAPI(w http.ResponseWriter, r *http.Request, actor Us
 		return true
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) == 5 && parts[2] == "users" && parts[4] == "timeline" {
+		s.userTimeline(w, r, actor, parts[3])
+		return true
+	}
 	if len(parts) == 4 && parts[2] == "users" {
 		u, err := s.ExamStore.GetUser(r.Context(), parts[3])
 		if err != nil {

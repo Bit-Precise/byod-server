@@ -84,7 +84,7 @@ func (e diagnostic) installTransaction(end time.Time) []byte {
 	enc := json.NewEncoder(&body)
 	_ = enc.Encode(map[string]any{"event_id": id, "sent_at": end.UTC()})
 	_ = enc.Encode(map[string]string{"type": "transaction"})
-	_ = enc.Encode(map[string]any{
+	_ = enc.Encode(e.annotate(map[string]any{
 		"event_id": id, "type": "transaction", "platform": "native",
 		"transaction": "BYOD Browser install", "transaction_info": map[string]string{"source": "custom"},
 		"start_timestamp": start.UTC(), "timestamp": end.UTC(), "environment": "production",
@@ -94,6 +94,6 @@ func (e diagnostic) installTransaction(end time.Time) []byte {
 			"op": "installer.install", "trace_id": e.setupTrace, "span_id": root, "status": status,
 		}},
 		"spans": spans,
-	})
+	}))
 	return body.Bytes()
 }

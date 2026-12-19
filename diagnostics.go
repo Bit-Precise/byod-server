@@ -31,6 +31,7 @@ type diagnosticStep struct {
 
 type diagnostic struct {
 	// The control plane generates all correlation IDs and timestamps.
+	link       journey
 	setupTrace string
 	trace      *browserTrace
 	Times      []int `json:"timings_ms,omitempty"`
@@ -99,7 +100,7 @@ func (e diagnostic) valid(native bool) bool {
 			return false
 		}
 		return (native && e.Component == "network" && e.Stage == "vless_response") ||
-			(!native && e.Component == "exam_ui" && diagnosticEnum(e.Stage, "exam_list session_create start"))
+			(!native && e.Component == "exam_ui" && diagnosticEnum(e.Stage, "exam_list session_create start complete"))
 	}
 	switch e.Component {
 	case "exam_ui":
@@ -192,11 +193,12 @@ func (e diagnostic) envelope(now time.Time, uiRelease string, allUsers bool) []b
 	enc := json.NewEncoder(&body)
 	_ = enc.Encode(map[string]string{"event_id": e.ID, "sent_at": at})
 	_ = enc.Encode(map[string]string{"type": "event"})
-	_ = enc.Encode(event)
+	_ = enc.Encode(e.annotate(event))
 	return body.Bytes()
 }
 
 type diagnosticGrant struct {
+	link        journey
 	sessionHash []byte
 	expires     time.Time
 }
@@ -207,6 +209,8 @@ type diagnosticWindow struct {
 }
 
 type diagnosticSink struct {
+	store                  *PostgresStore
+	lastPurge              time.Time
 	selection              atomic.Pointer[traceSettings]
 	settingsMu             sync.Mutex
 	endpoint, key, release string
@@ -260,7 +264,7 @@ func (s *Service) enableDiagnostics(dsn, users string, all bool) error {
 	d := &diagnosticSink{
 		endpoint: "https://sentry.nj.cs.ac.cn/api/2/envelope/", key: u.User.Username(),
 		release:  fmt.Sprintf("%x", digestToken(string(app))[:6]),
-		allUsers: all, allowed: allowed, account: s.currentUser,
+		allUsers: all, allowed: allowed, account: s.currentUser, store: s.ExamStore,
 		active: func(ctx context.Context, hash []byte) bool {
 			var id string
 			err := s.ExamStore.db.QueryRowContext(ctx, "SELECT u.id FROM byod_user_sessions s JOIN byod_users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND u.enabled AND u.issuer=$2", hash, s.identityIssuer()).Scan(&id)
@@ -316,6 +320,7 @@ func (d *diagnosticSink) send(ctx context.Context, e diagnostic) {
 	if len(e.Times) > 0 && d.traceEnabled(e.plan().group) {
 		e.prepareTrace(now)
 	}
+	d.resolveJourney(ctx, &e)
 	// Successful performance reports emit only a transaction, never an Issue.
 	if e.Component == "installer" || (e.Reason != "completed" && e.Component != "oidc") {
 		d.deliver(ctx, e.ID, e.envelope(now, d.release, d.allUsers))
@@ -325,22 +330,26 @@ func (d *diagnosticSink) send(ctx context.Context, e diagnostic) {
 		if d.allUsers {
 			env = "production"
 		}
-		d.deliver(ctx, e.ID, e.transaction(d.release, env))
+		if d.deliver(ctx, e.ID, e.transaction(d.release, env)) {
+			d.recordTrace(ctx, e, now)
+		}
 	}
 	if len(e.timings) > 0 {
 		// Sentry accepts only one event or transaction per envelope.
-		d.deliver(ctx, e.ID, e.installTransaction(now))
+		if d.deliver(ctx, e.ID, e.installTransaction(now)) {
+			d.recordTrace(ctx, e, now)
+		}
 	}
 }
 
-func (d *diagnosticSink) deliver(ctx context.Context, id string, body []byte) {
+func (d *diagnosticSink) deliver(ctx context.Context, id string, body []byte) bool {
 	if time.Now().Before(d.relayAfter) {
-		return
+		return false
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
 		if err != nil {
-			return
+			return false
 		}
 		req.Header.Set("Content-Type", "application/x-sentry-envelope")
 		req.Header.Set("X-Sentry-Auth", "Sentry sentry_version=7, sentry_client=byod-control/1.0, sentry_key="+d.key)
@@ -351,7 +360,7 @@ func (d *diagnosticSink) deliver(ctx context.Context, id string, body []byte) {
 			status = resp.StatusCode
 			resp.Body.Close()
 			if status >= 200 && status < 300 {
-				return
+				return true
 			}
 			if status == 429 {
 				// Apply the cooldown to the whole project, including queued items.
@@ -376,11 +385,12 @@ func (d *diagnosticSink) deliver(ctx context.Context, id string, body []byte) {
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(delay + time.Duration(time.Now().Nanosecond()%250)*time.Millisecond):
 		}
 	}
 	slog.Warn("browser_diagnostic_delivery_failed", "code", id[:12])
+	return false
 }
 
 func (d *diagnosticSink) limit(key string, max int, now time.Time) bool {
@@ -438,6 +448,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	native := r.Header.Get("Authorization") != ""
 	now := time.Now()
 	var hash []byte
+	var link journey
 	if native {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Diagnostic ")
 		if !ok || len(token) != 43 || grant || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != "" {
@@ -452,6 +463,7 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hash = entry.sessionHash
+		link = entry.link
 	} else {
 		user, token, err := d.account(r)
 		if err != nil {
@@ -463,6 +475,10 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hash = digestToken(token)
+		if d.allUsers && d.traceEnabled("timeline") {
+			link = journeyHints(r)
+			link.user = user.ID
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	body, err := io.ReadAll(r.Body)
@@ -517,13 +533,17 @@ func (s *Service) serveDiagnostic(w http.ResponseWriter, r *http.Request) {
 	}
 	if grant {
 		token := randomToken(32)
-		d.grants[string(digestToken(token))] = diagnosticGrant{hash, now.Add(30 * time.Minute)}
+		d.grants[string(digestToken(token))] = diagnosticGrant{link: link, sessionHash: hash, expires: now.Add(30 * time.Minute)}
 		d.mu.Unlock()
 		// A local-only login binding for matching a previous crash. It grants
 		// no access, is independent of the nonce and never enters the envelope.
 		binding := digestToken("byod-local-crash-v1:" + string(hash))
 		s.writeJSON(w, 200, map[string]string{"nonce": token, "binding": fmt.Sprintf("%x", binding[:16])})
 		return
+	}
+	e.link = link
+	if session := r.Header.Get("X-BYOD-Session"); pilotUserID.MatchString(session) {
+		e.link.session = session
 	}
 	e.received = now
 	select {
@@ -616,6 +636,9 @@ func (s *Service) serveStartupDiagnostic(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	e := diagnostic{Schema: 1, ID: strings.ReplaceAll(id, "-", ""), Component: input.Component, Stage: input.Stage, Reason: input.Reason, Version: input.Version}
+	if d.traceEnabled("timeline") {
+		e.link = journeyHints(r)
+	}
 	now := time.Now()
 	limitKey, maxPerMinute := "prelogin", 180
 	if uiTrace {
