@@ -68,6 +68,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/api/users/{userId}/sentry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Open the last 30 days of Sentry traces associated with this account. Sentry project access is checked separately. */
+        get: operations["openUserTraces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/api/users/{userId}/timeline": {
         parameters: {
             query?: never;
@@ -1070,6 +1087,48 @@ export interface operations {
             };
         };
     };
+    openUserTraces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sentry Explore filtered by the server-derived user ID */
+            302: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Login required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getUserTimeline: {
         parameters: {
             query?: {
@@ -1399,6 +1458,7 @@ export interface operations {
     listUsers: {
         parameters: {
             query?: {
+                /** @description Exact user ID or partial profile match */
                 q?: string;
                 /** @description 1-based page number (default 1) */
                 page?: number;

@@ -180,3 +180,50 @@ func TestPostgresJourney(t *testing.T) {
 		t.Fatalf("unrelated account: %v, %d", err, len(items))
 	}
 }
+
+func TestPostgresUserTraceLink(t *testing.T) {
+	f := newSplitFixture(t)
+	s, db := f.control, f.control.ExamStore.db
+	actor := f.user
+	ctx := context.Background()
+	other, err := s.ExamStore.ResolveIdentity(ctx, OIDCIdentity{Issuer: s.identityIssuer(), Subject: randomToken(14), Name: "Trace fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := randomToken(32)
+	if _, err = db.Exec("INSERT INTO byod_user_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", digestToken(cookie), actor.ID); err != nil {
+		t.Fatal(err)
+	}
+	link := "/admin/api/users/" + other.ID + "/sentry"
+	checkDiagnostic(t, s, httptest.NewRequest("GET", link, nil), 401)
+	get := func(path string, status int) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.AddCookie(&http.Cookie{Name: s.loginCookieName(), Value: cookie})
+		return checkDiagnostic(t, s, req, status)
+	}
+	get(link, 403)
+	if _, err = db.Exec("UPDATE byod_users SET platform_admin=true WHERE id=$1", actor.ID); err != nil {
+		t.Fatal(err)
+	}
+	result := get("/admin/api/users?q="+other.ID, 200)
+	var users []User
+	if json.Unmarshal(result.Body.Bytes(), &users) != nil || len(users) != 1 || users[0].ID != other.ID || result.Header().Get("X-Total-Count") != "1" {
+		t.Fatal("exact ID filter does not match count and page")
+	}
+	response := get(link+"?project=3&query=other&redirect=https://other.invalid", 302)
+	var timeline struct {
+		ID string `json:"sentry_user"`
+	}
+	if err := json.Unmarshal(get("/admin/api/users/"+other.ID+"/timeline", 200).Body.Bytes(), &timeline); err != nil || timeline.ID != correlationID("user", other.ID) {
+		t.Fatal("incorrect timeline id")
+	}
+	want := "https://sentry.nj.cs.ac.cn:10062/organizations/sentry/explore/traces/?mode=samples&project=2&query=user.id%3A" + timeline.ID + "&statsPeriod=30d&table=trace"
+	if response.Header().Get("Location") != want || response.Header().Get("Referrer-Policy") != "no-referrer" || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("incorrect Sentry redirect or privacy headers")
+	}
+	get("/admin/api/users/absent/sentry", 404)
+	if _, err = db.Exec("UPDATE byod_users SET issuer='https://other.invalid' WHERE id=$1", other.ID); err != nil {
+		t.Fatal(err)
+	}
+	get(link, 404)
+}

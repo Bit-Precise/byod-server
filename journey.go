@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -174,7 +175,7 @@ ORDER BY i.occurred_at DESC,i.key DESC LIMIT 101 OFFSET $2`, user, offset)
 	return list, rows.Err()
 }
 
-func (s *Service) userTimeline(w http.ResponseWriter, r *http.Request, actor User, uid string) {
+func (s *Service) userDiagnostics(w http.ResponseWriter, r *http.Request, actor User, uid, view string) {
 	if !actor.PlatformAdmin {
 		w.WriteHeader(403)
 		return
@@ -192,6 +193,23 @@ func (s *Service) userTimeline(w http.ResponseWriter, r *http.Request, actor Use
 		s.userError(w, err)
 		return
 	}
+	// Only include traces explicitly attributed to the authenticated account.
+	// A shared installation may also be used by other students.
+	sentryUser := correlationID("user", u.ID)
+	if view == "sentry" {
+		const explore = "https://sentry.nj.cs.ac.cn:10062/organizations/sentry/explore/traces/"
+		filters := url.Values{
+			"project":     {"2"},
+			"statsPeriod": {"30d"},
+			"mode":        {"samples"},
+			"table":       {"trace"},
+			"query":       {"user.id:" + sentryUser},
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Redirect(w, r, explore+"?"+filters.Encode(), http.StatusFound)
+		return
+	}
 	page := r.URL.Query()
 	page.Set("page_size", "100")
 	page.Del("offset")
@@ -205,5 +223,5 @@ func (s *Service) userTimeline(w http.ResponseWriter, r *http.Request, actor Use
 	if more {
 		events = events[:100]
 	}
-	s.writeJSON(w, 200, map[string]any{"events": events, "has_more": more, "sentry_user": correlationID("user", uid)})
+	s.writeJSON(w, 200, map[string]any{"events": events, "has_more": more, "sentry_user": sentryUser})
 }

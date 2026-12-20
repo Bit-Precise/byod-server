@@ -455,8 +455,8 @@ func (s *Service) globalUserAPI(w http.ResponseWriter, r *http.Request, actor Us
 		return true
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(parts) == 5 && parts[2] == "users" && parts[4] == "timeline" {
-		s.userTimeline(w, r, actor, parts[3])
+	if len(parts) == 5 && parts[2] == "users" && (parts[4] == "timeline" || parts[4] == "sentry") {
+		s.userDiagnostics(w, r, actor, parts[3], parts[4])
 		return true
 	}
 	if len(parts) == 4 && parts[2] == "users" {

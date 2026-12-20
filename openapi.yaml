@@ -18,6 +18,20 @@ paths:
           description: Redirect to the configured OIDC authorization endpoint
           headers:
             Location: {schema: {type: string, format: uri}}
+  /admin/api/users/{userId}/sentry:
+    get:
+      operationId: openUserTraces
+      description: Open the last 30 days of Sentry traces associated with this account. Sentry project access is checked separately.
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: string}}
+      responses:
+        '302':
+          description: Sentry Explore filtered by the server-derived user ID
+          headers:
+            Location: {schema: {type: string, format: uri}}
+        '401': {description: Login required}
+        '403': {description: Platform administrator required}
+        '404': {description: User not found}
   /admin/api/users/{userId}/timeline:
     get:
       operationId: getUserTimeline
@@ -63,7 +77,7 @@ paths:
     put: {operationId: addExamStudent, requestBody: {required: false, content: {application/json: {schema: {$ref: '#/components/schemas/StudentInput'}}}}, responses: {'204': {description: Added}}}
     delete: {operationId: removeExamStudent, responses: {'204': {description: Removed}}}
   /admin/api/users:
-    get: {operationId: listUsers, parameters: [{name: q, in: query, required: false, schema: {type: string}}, {name: page, in: query, required: false, description: 1-based page number (default 1), schema: {type: integer, minimum: 1}}, {name: page_size, in: query, required: false, description: "Items per page (default 50, maximum 100)", schema: {type: integer, minimum: 1, maximum: 100}}, {name: limit, in: query, required: false, description: Legacy alias for page_size, schema: {type: integer, minimum: 1, maximum: 100}}, {name: offset, in: query, required: false, description: Legacy zero-based item offset, schema: {type: integer, minimum: 0}}], responses: {'200': {description: Users page; the JSON body remains an array for compatibility, and pagination metadata is returned in X-Total-Count, X-Page, X-Page-Size, and X-Has-More headers., headers: {X-Total-Count: {schema: {type: integer}}, X-Page: {schema: {type: integer}}, X-Page-Size: {schema: {type: integer}}, X-Has-More: {schema: {type: boolean}}}, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/User'}}}}}}}
+    get: {operationId: listUsers, parameters: [{name: q, in: query, required: false, description: Exact user ID or partial profile match, schema: {type: string}}, {name: page, in: query, required: false, description: 1-based page number (default 1), schema: {type: integer, minimum: 1}}, {name: page_size, in: query, required: false, description: "Items per page (default 50, maximum 100)", schema: {type: integer, minimum: 1, maximum: 100}}, {name: limit, in: query, required: false, description: Legacy alias for page_size, schema: {type: integer, minimum: 1, maximum: 100}}, {name: offset, in: query, required: false, description: Legacy zero-based item offset, schema: {type: integer, minimum: 0}}], responses: {'200': {description: Users page; the JSON body remains an array for compatibility, and pagination metadata is returned in X-Total-Count, X-Page, X-Page-Size, and X-Has-More headers., headers: {X-Total-Count: {schema: {type: integer}}, X-Page: {schema: {type: integer}}, X-Page-Size: {schema: {type: integer}}, X-Has-More: {schema: {type: boolean}}}, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/User'}}}}}}}
     post: {operationId: inviteUser, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UserInput'}}}}, responses: {'201': {description: Invited user, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}}}
   /admin/api/users/{userId}:
     parameters: [{name: userId, in: path, required: true, schema: {type: string}}]

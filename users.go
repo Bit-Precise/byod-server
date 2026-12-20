@@ -243,8 +243,13 @@ func (s *PostgresStore) InviteUser(ctx context.Context, issuer, email, name stri
 	}
 	return u, tx.Commit()
 }
+
+// User IDs are opaque and case-sensitive. The other fields allow partial matches.
+const userDirectoryFilter = `issuer=$1 AND ($2='' OR id=$2 OR
+    strpos(lower(coalesce(email,'')||' '||display_name||' '||nickname||' '||coalesce(subject,'')),lower($2))>0)`
+
 func (s *PostgresStore) ListUsers(ctx context.Context, issuer, query string, limit, offset int) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM byod_users WHERE issuer=$1 AND ($2='' OR strpos(lower(coalesce(email,'')||' '||display_name||' '||nickname||' '||coalesce(subject,'')),lower($2))>0) ORDER BY created_at,id LIMIT $3 OFFSET $4`, issuer, query, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM byod_users WHERE `+userDirectoryFilter+` ORDER BY created_at,id LIMIT $3 OFFSET $4`, issuer, query, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +267,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context, issuer, query string, lim
 
 func (s *PostgresStore) CountUsers(ctx context.Context, issuer, query string) (int, error) {
 	var total int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM byod_users WHERE issuer=$1 AND ($2='' OR strpos(lower(coalesce(email,'')||' '||display_name||' '||nickname||' '||coalesce(subject,'')),lower($2))>0)`, issuer, query).Scan(&total)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM byod_users WHERE `+userDirectoryFilter, issuer, query).Scan(&total)
 	return total, err
 }
 

@@ -20,6 +20,7 @@ import {
   ClipboardList,
   Clock3,
   Database,
+  ExternalLink,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -1530,6 +1531,17 @@ const timelineResults: Record<string, string> = {
   expired: "已到期", control_page: "返回考试入口", policy_cleared: "策略已清除",
 };
 
+function UserTracesLink({ id, compact }: { id: string; compact?: boolean }) {
+  return (
+    <a href={`/admin/api/users/${encodeURIComponent(id)}/sentry`}
+      target="_blank" rel="noopener noreferrer"
+      title="在 Sentry 查看最近 30 天关联此账号的全部 Trace"
+      className="inline-flex shrink-0 items-center gap-1 rounded-sm text-xs font-medium text-blue-700 hover:underline focus-visible:ring-2">
+      {compact ? "Sentry" : "Sentry 全部 Trace"} <ExternalLink aria-hidden="true" className="size-3" />
+    </a>
+  );
+}
+
 function UserTimeline({ id, onClose }: {id: string; onClose: () => void}) {
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
@@ -1558,7 +1570,10 @@ function UserTimeline({ id, onClose }: {id: string; onClose: () => void}) {
     description="最近 30 天，按最新时间排列。安装记录属于这台电脑上的安装实例，共用设备可能有多位使用者。">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-xs text-slate-500">Sentry 用户编号 <code className="select-all break-all">{data?.sentry_user || "—"}</code></span>
-      <Button variant="outline" size="sm" onClick={() => setReload(v => v+1)}><RefreshCw />刷新</Button>
+      <div className="flex items-center gap-2">
+        {data && <UserTracesLink id={id} />}
+        <Button variant="outline" size="sm" onClick={() => setReload(v => v+1)}><RefreshCw />刷新</Button>
+      </div>
     </div>
     {error ? <p role="alert">无法加载时间线，请检查平台管理员权限或重试。</p> :
       !data ? <Skeleton className="h-40" /> : !data.events.length ? <p className="py-8 text-center text-slate-500">本页暂无记录</p> :
@@ -1628,11 +1643,14 @@ function UsersPage({users, page, total, onPageChange, onRefresh, onTimeline, que
       event.preventDefault();
       onSearch(String(new FormData(event.currentTarget).get("query") || "").trim());
     }}>
-      <Input key={query} name="query" type="search" aria-label="搜索用户" placeholder="搜索姓名、昵称、邮箱或 OIDC Subject" defaultValue={query} />
+      <Input key={query} name="query" type="search" aria-label="搜索用户" placeholder="搜索用户 ID、姓名、昵称、邮箱或 OIDC Subject" defaultValue={query} />
       <Button type="submit" variant="outline"><Search />搜索</Button>
       {query && <Button type="reset" variant="ghost" onClick={() => onSearch("")}>清除</Button>}
     </form>
-    <Card><CardHeader><CardTitle>用户目录</CardTitle><CardDescription>平台管理员是全局能力；考试管理员在每场考试单独配置；普通用户可以同时具备考试管理员或平台管理员能力。昵称和头像来自 OIDC，用户每次登录后会同步。</CardDescription></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>OIDC 昵称</TableHead><TableHead>邮箱</TableHead><TableHead>OIDC Subject</TableHead><TableHead>平台能力</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{users.map(user=><TableRow key={user.id}><TableCell><div className="flex items-center gap-3"><Avatar><AvatarImage src={user.picture || undefined} /><AvatarFallback>{profileInitial(user)}</AvatarFallback></Avatar><div><div className="font-medium">{profileLabel(user)}</div><div className="font-mono text-[11px] text-slate-400">{user.id}</div></div></div></TableCell><TableCell>{user.nickname || "—"}</TableCell><TableCell>{user.email || "—"}</TableCell><TableCell className="max-w-xs truncate font-mono text-xs text-slate-500">{user.subject || "尚未登录绑定"}</TableCell><TableCell><Badge variant={user.platform_admin ? "warning" : "secondary"}>{user.platform_admin ? "平台管理员" : "普通用户"}</Badge></TableCell><TableCell><Badge variant={user.enabled ? "success" : "destructive"}>{user.enabled ? "启用" : "停用"}</Badge></TableCell><TableCell><div className="flex justify-end gap-1">{onTimeline && <Button size="sm" variant="outline" onClick={() => onTimeline(user.id)}><Activity />时间线</Button>}<Button size="sm" variant="ghost" onClick={()=>void update(user,{enabled:!user.enabled})}>{user.enabled ? "停用" : "启用"}</Button>{user.subject && <Button size="sm" variant="ghost" onClick={()=>void update(user,{platform_admin:!user.platform_admin})}>{user.platform_admin ? "取消平台管理员" : "设为平台管理员"}</Button>}</div></TableCell></TableRow>)}{!users.length&&<TableRow><TableCell colSpan={7} className="py-14 text-center text-slate-500">暂无用户</TableCell></TableRow>}</TableBody></Table></CardContent><div className="flex items-center justify-between border-t px-4 py-3 text-sm text-slate-500"><span>{total ? `第 ${(page - 1) * USERS_PAGE_SIZE + 1}–${Math.min(page * USERS_PAGE_SIZE, total)} 条，共 ${total} 条` : "暂无用户"}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft />上一页</Button><span>第 {page} 页</span><Button size="sm" variant="outline" disabled={page * USERS_PAGE_SIZE >= total} onClick={() => onPageChange(page + 1)}>下一页<ChevronRight /></Button></div></div></Card>
+    <Card><CardHeader><CardTitle>用户目录</CardTitle><CardDescription>平台管理员是全局能力；考试管理员在每场考试单独配置；普通用户可以同时具备考试管理员或平台管理员能力。昵称和头像来自 OIDC，用户每次登录后会同步。</CardDescription></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>OIDC 昵称</TableHead><TableHead>邮箱</TableHead><TableHead>OIDC Subject</TableHead><TableHead>平台能力</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{users.map(user=><TableRow key={user.id}><TableCell><div className="flex items-center gap-3"><Avatar><AvatarImage src={user.picture || undefined} /><AvatarFallback>{profileInitial(user)}</AvatarFallback></Avatar><div><div className="flex items-center gap-2">
+        <span className="font-medium">{profileLabel(user)}</span>
+        {onTimeline && <UserTracesLink id={user.id} compact />}
+      </div><div className="font-mono text-[11px] text-slate-400">{user.id}</div></div></div></TableCell><TableCell>{user.nickname || "—"}</TableCell><TableCell>{user.email || "—"}</TableCell><TableCell className="max-w-xs truncate font-mono text-xs text-slate-500">{user.subject || "尚未登录绑定"}</TableCell><TableCell><Badge variant={user.platform_admin ? "warning" : "secondary"}>{user.platform_admin ? "平台管理员" : "普通用户"}</Badge></TableCell><TableCell><Badge variant={user.enabled ? "success" : "destructive"}>{user.enabled ? "启用" : "停用"}</Badge></TableCell><TableCell><div className="flex justify-end gap-1">{onTimeline && <Button size="sm" variant="outline" onClick={() => onTimeline(user.id)}><Activity />时间线</Button>}<Button size="sm" variant="ghost" onClick={()=>void update(user,{enabled:!user.enabled})}>{user.enabled ? "停用" : "启用"}</Button>{user.subject && <Button size="sm" variant="ghost" onClick={()=>void update(user,{platform_admin:!user.platform_admin})}>{user.platform_admin ? "取消平台管理员" : "设为平台管理员"}</Button>}</div></TableCell></TableRow>)}{!users.length&&<TableRow><TableCell colSpan={7} className="py-14 text-center text-slate-500">暂无用户</TableCell></TableRow>}</TableBody></Table></CardContent><div className="flex items-center justify-between border-t px-4 py-3 text-sm text-slate-500"><span>{total ? `第 ${(page - 1) * USERS_PAGE_SIZE + 1}–${Math.min(page * USERS_PAGE_SIZE, total)} 条，共 ${total} 条` : "暂无用户"}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft />上一页</Button><span>第 {page} 页</span><Button size="sm" variant="outline" disabled={page * USERS_PAGE_SIZE >= total} onClick={() => onPageChange(page + 1)}>下一页<ChevronRight /></Button></div></div></Card>
   </>;
 }
 function StudentRow({
