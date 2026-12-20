@@ -113,6 +113,30 @@ func TestBrowserAuditNavigationKinds(t *testing.T) {
 	if err := validateBrowserAudit(&e); err != nil || e.RedirectURL != "https://iaaa.gbu.edu.cn/auth" {
 		t.Fatalf("redirect: %+v %v", e, err)
 	}
+	for _, pair := range [][2]string{
+		{"window_blur", "deactivated"},
+		{"window_focus", "activated"},
+		{"window_visibility", "occluded"},
+		{"window_visibility", "hidden"},
+		{"window_visibility", "visible"},
+		{"fullscreen_entered", "entered"},
+		{"fullscreen_exited", "exited"},
+	} {
+		w := BrowserAuditEvent{
+			ClientEventID: "33333333-3333-4333-8333-333333333333",
+			Type:          pair[0],
+			Reason:        pair[1],
+			ObservedAtMS:  time.Now().UnixMilli(),
+			URL:           "https://cs101.gbu.edu.cn/paper?secret=1#frag",
+		}
+		if err := validateBrowserAudit(&w); err != nil || w.URL != "https://cs101.gbu.edu.cn/paper" {
+			t.Fatalf("window state %v: %+v %v", pair, w, err)
+		}
+		w.Reason = "started"
+		if err := validateBrowserAudit(&w); err == nil {
+			t.Fatalf("mismatched reason accepted for %s", pair[0])
+		}
+	}
 }
 func TestPostgresBrowserAuditRetryAfterRestart(t *testing.T) {
 	f := newSplitFixture(t)

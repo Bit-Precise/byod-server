@@ -95,6 +95,18 @@ func validateBrowserAudit(event *BrowserAuditEvent) error {
 			(event.Type == "exam_entered" && event.Reason != "started") || (event.Type == "exam_left" && event.Reason == "started") {
 			return fmt.Errorf("invalid lifecycle event")
 		}
+	} else if oneOf(event.Type, "window_blur", "window_focus", "window_visibility", "fullscreen_entered", "fullscreen_exited") {
+		if event.NavigationID != "" || event.Route != "" || event.RouteReason != "" || event.Outcome != "" || event.RedirectURL != "" || event.NetError != 0 || event.HTTPStatus != 0 {
+			return fmt.Errorf("invalid window state event")
+		}
+		validReason := (event.Type == "window_blur" && event.Reason == "deactivated") ||
+			(event.Type == "window_focus" && event.Reason == "activated") ||
+			(event.Type == "window_visibility" && oneOf(event.Reason, "occluded", "hidden", "visible")) ||
+			(event.Type == "fullscreen_entered" && event.Reason == "entered") ||
+			(event.Type == "fullscreen_exited" && event.Reason == "exited")
+		if !validReason {
+			return fmt.Errorf("invalid window state reason")
+		}
 	} else {
 		return fmt.Errorf("unsupported event type")
 	}

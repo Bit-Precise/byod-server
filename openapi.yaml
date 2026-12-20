@@ -361,7 +361,7 @@ components:
       required: [client_event_id, type, observed_at_ms]
       properties:
         client_event_id: {type: string, format: uuid}
-        type: {type: string, enum: [page_navigation, page_redirect, exam_entered, exam_left]}
+        type: {type: string, enum: [page_navigation, page_redirect, exam_entered, exam_left, window_blur, window_focus, window_visibility, fullscreen_entered, fullscreen_exited]}
         observed_at_ms: {type: integer, format: int64, description: Client clock in Unix milliseconds; not authoritative server time}
         url: {type: string, description: 'HTTP(S) page URL without credentials, query, or fragment; empty for other schemes'}
         redirect_url: {type: string, description: Sanitized destination of a redirect}
@@ -369,7 +369,7 @@ components:
         route: {type: string, enum: [tunnel, direct, proxy, none, unknown]}
         route_reason: {type: string, enum: [network, cache, same_document, back_forward_cache, service_worker, not_connected, non_http, unknown]}
         outcome: {type: string, enum: [committed, failed, cancelled, redirect]}
-        reason: {type: string, enum: [started, background, tab_closed, renderer_gone, expired, control_page, policy_cleared, session_replaced]}
+        reason: {type: string, enum: [started, background, tab_closed, renderer_gone, expired, control_page, policy_cleared, session_replaced, deactivated, activated, occluded, hidden, visible, entered, exited]}
         net_error: {type: integer}
         http_status: {type: integer}
     TunnelTicket: {type: object, required: [ticket, endpoint_id, expires_at, protocol], properties: {ticket: {type: string, format: uuid, description: 'Temporary VLESS credential; not the student or exam ID'}, endpoint_id: {type: string}, expires_at: {type: string, format: date-time}, protocol: {type: string, enum: [vless]}}}

@@ -959,7 +959,7 @@ export interface components {
             /** Format: uuid */
             client_event_id: string;
             /** @enum {string} */
-            type: "page_navigation" | "page_redirect" | "exam_entered" | "exam_left";
+            type: "page_navigation" | "page_redirect" | "exam_entered" | "exam_left" | "window_blur" | "window_focus" | "window_visibility" | "fullscreen_entered" | "fullscreen_exited";
             /**
              * Format: int64
              * @description Client clock in Unix milliseconds; not authoritative server time
@@ -977,7 +977,7 @@ export interface components {
             /** @enum {string} */
             outcome?: "committed" | "failed" | "cancelled" | "redirect";
             /** @enum {string} */
-            reason?: "started" | "background" | "tab_closed" | "renderer_gone" | "expired" | "control_page" | "policy_cleared" | "session_replaced";
+            reason?: "started" | "background" | "tab_closed" | "renderer_gone" | "expired" | "control_page" | "policy_cleared" | "session_replaced" | "deactivated" | "activated" | "occluded" | "hidden" | "visible" | "entered" | "exited";
             net_error?: number;
             http_status?: number;
         };

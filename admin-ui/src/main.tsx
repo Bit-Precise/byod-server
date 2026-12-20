@@ -1521,7 +1521,9 @@ const timelineLabels: Record<string, string> = {
   "renderer.crash": "页面进程崩溃", "browser.crash": "浏览器崩溃",
   attempt_created: "创建作答会话", authentication_succeeded: "身份验证成功", exam_started: "考试开始",
   exam_entered: "考试策略已生效", exam_left: "离开考试", page_navigation: "页面访问",
-  page_redirect: "页面重定向", exam_completed: "已交卷", exam_ended: "考试到时结束",
+  page_redirect: "页面重定向", window_blur: "切换离开考试窗口", window_focus: "切回考试窗口",
+  window_visibility: "页面可见性变化", fullscreen_entered: "进入全屏", fullscreen_exited: "退出全屏",
+  exam_completed: "已交卷", exam_ended: "考试到时结束",
   session_expired: "会话心跳超时", exam_completed_elsewhere: "已在其他会话交卷",
 };
 const timelineResults: Record<string, string> = {
@@ -1529,6 +1531,8 @@ const timelineResults: Record<string, string> = {
   timeout: "超时", network: "网络异常", outcome_unknown: "结果待核对", exchange_failed: "授权失败",
   background: "切到后台", tab_closed: "关闭标签页", renderer_gone: "页面进程退出",
   expired: "已到期", control_page: "返回考试入口", policy_cleared: "策略已清除",
+  deactivated: "失去焦点", activated: "恢复焦点", occluded: "被遮挡", hidden: "已隐藏",
+  visible: "恢复可见", entered: "已全屏", exited: "退出全屏",
 };
 
 function UserTracesLink({ id, compact }: { id: string; compact?: boolean }) {

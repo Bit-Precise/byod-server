@@ -152,7 +152,7 @@ WITH mine AS (
  SELECT v.occurred_at,v.type,COALESCE(v.audit->>'outcome',v.audit->>'reason',''),NULL,'','',s.exam_id,s.attempt_id,s.id,v.id
  FROM byod_sessions s JOIN byod_events v ON v.session_id=s.id JOIN byod_users u ON u.subject=s.subject
  WHERE u.id=$1 AND v.occurred_at>=now()-interval '30 days'
- AND v.type IN ('attempt_created','authentication_succeeded','exam_started','exam_entered','page_navigation','page_redirect','exam_left','exam_completed','exam_ended','session_expired','exam_completed_elsewhere')
+ AND v.type IN ('attempt_created','authentication_succeeded','exam_started','exam_entered','page_navigation','page_redirect','window_blur','window_focus','window_visibility','fullscreen_entered','fullscreen_exited','exam_left','exam_completed','exam_ended','session_expired','exam_completed_elsewhere')
 )
 SELECT i.occurred_at,i.operation,i.result,i.duration_ms,i.trace_id,i.installation_id,i.exam_id,COALESCE(e.name,''),i.attempt_id,i.session_id
 FROM items i LEFT JOIN byod_exams e ON e.exam_id=i.exam_id
