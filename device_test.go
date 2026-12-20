@@ -53,6 +53,20 @@ func TestDeviceBoundary(t *testing.T) {
 	if dirty == nil || dirty.hardwareID != "" || dirty.Model != "" || dirty.CPU != "" || dirty.Vendor != "" || dirty.Arch != "" || dirty.Network != "" {
 		t.Fatal("invalid device data retained")
 	}
+	macDevice := read(fmt.Sprintf(`{"os":"macos","build":270300,"patch":2603062,"cpu":"Apple M5 Pro","threads":18,"arch":"arm64","vendor":"Apple Inc.","model":"Mac17,9","ram":49152,"installed":49152,"free":24576,"power":"ac","remote":false,"fingerprint":"%s"}`, rawFingerprint))
+	if macDevice == nil || macDevice.Fingerprint != "iokit" || len(macDevice.hardwareID) != 32 || macDevice.Model != "Mac17,9" || macDevice.CPU != "Apple M5 Pro" {
+		t.Fatal("macos hardware snapshot rejected")
+	}
+	macPayload, macTags := map[string]any{}, map[string]string{}
+	macDevice.annotate(macPayload, macTags)
+	if macTags["macos_version"] != "27.3" || macTags["macos_build"] != "26C62" || macTags["windows_version"] != "" || macTags["device_model"] != "Mac17,9" {
+		t.Fatal("macos device annotation mismatch")
+	}
+	for _, badMac := range []string{`{"os":"linux","build":270300}`, `{"os":"macos","build":26100}`, `{"os":"","build":270300}`} {
+		if read(badMac) != nil {
+			t.Fatal("mismatched os/build accepted")
+		}
+	}
 }
 
 func TestDeviceRelayAndSwitch(t *testing.T) {

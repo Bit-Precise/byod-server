@@ -215,11 +215,11 @@ class ExamDiagnostics {
   // collect identifiers via web APIs or forward the general environment.
   private deviceHeader(native: Record<string, unknown>) {
     try {
-      const {build, patch, server, arch, vendor, model, cpu, threads, ram,
+      const {os, build, patch, server, arch, vendor, model, cpu, threads, ram,
         installed, free, power, remote, fingerprint} = native;
       const connection = (navigator as Navigator & {connection?: {effectiveType?: string}}).connection;
       const bytes = new TextEncoder().encode(JSON.stringify({
-        build, patch, server, arch, vendor, model, cpu, threads, ram,
+        os, build, patch, server, arch, vendor, model, cpu, threads, ram,
         installed, free, power, remote, fingerprint,
         width: window.screen?.width, height: window.screen?.height,
         scale: Math.round(window.devicePixelRatio * 100) || undefined,

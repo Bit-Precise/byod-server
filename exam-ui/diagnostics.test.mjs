@@ -398,5 +398,15 @@ test('device snapshots need the trusted window and their own switch, and stay of
       assert.equal(value.fingerprint,device.fingerprint);
       assert.equal(value.serial,undefined);
     }
+    const macDevice={os:'macos',build:270300,patch:2603062,model:'Mac17,9',fingerprint:'c'.repeat(64)};
+    const sMac=shell(true,'',[json(auth), json([])], 'startup exam_list'+(enabled?' device':''));
+    sMac.handshake(true,undefined,bridge,{processMs:100,bridgeMs:10,device:macDevice});
+    await tick();
+    if (enabled) {
+      const macDecoded=JSON.parse(Buffer.from(sMac.grants[0].headers['X-BYOD-Device'],'base64').toString());
+      assert.equal(macDecoded.os,'macos');
+      assert.equal(macDecoded.build,270300);
+      assert.equal(macDecoded.model,'Mac17,9');
+    }
   }
 });

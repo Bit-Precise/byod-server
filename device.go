@@ -20,8 +20,9 @@ import (
 const deviceHeader = "X-BYOD-Device"
 
 type windowsDevice struct {
-	Build                    int `json:"build"`
-	Patch                    int `json:"patch"`
+	Build                    int    `json:"build"`
+	Patch                    int    `json:"patch"`
+	OS                       string `json:"os"`
 	Server                   bool
 	Arch, CPU, Vendor, Model string
 	Threads, Installed, RAM  int
@@ -39,6 +40,16 @@ var (
 	deviceText   = regexp.MustCompile("^[a-zA-Z0-9 ._()+,™®&'一-鿿-]+$")
 	deviceNumber = regexp.MustCompile("(?i)([a-f0-9]{12}|[a-f0-9]{8}-[a-f0-9]{4}|[0-9]{1,3}([.][0-9]{1,3}){3})")
 )
+
+func encodeMacKernelBuild(patch int) string {
+	major := patch / 100000
+	minorIdx := (patch / 1000) % 100
+	rev := patch % 1000
+	if major >= 10 && major <= 99 && minorIdx >= 1 && minorIdx <= 26 && rev >= 0 && rev <= 999 {
+		return strconv.Itoa(major) + string(rune('A'+minorIdx-1)) + strconv.Itoa(rev)
+	}
+	return strconv.Itoa(patch)
+}
 
 func deviceLabel(s string, limit int) string {
 	if len(s) > limit || !deviceText.MatchString(s) || deviceNumber.MatchString(s) {
@@ -67,7 +78,18 @@ func (s *Service) readDevice(r *http.Request) *windowsDevice {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var w windowsDevice
-	if dec.Decode(&w) != nil || dec.Decode(new(any)) != io.EOF || w.Build < 10240 || w.Build > 99999 || w.Patch < 0 || w.Patch > 999999 {
+	if dec.Decode(&w) != nil || dec.Decode(new(any)) != io.EOF || w.Patch < 0 || w.Patch > 9999999 {
+		return nil
+	}
+	if w.OS == "macos" {
+		if w.Build < 100000 || w.Build > 999999 {
+			return nil
+		}
+	} else if w.OS == "" {
+		if w.Build < 10240 || w.Build > 99999 {
+			return nil
+		}
+	} else {
 		return nil
 	}
 	if !diagnosticEnum(w.Arch, "x86 x86_64 arm64") {
@@ -83,12 +105,16 @@ func (s *Service) readDevice(r *http.Request) *windowsDevice {
 	w.Vendor = deviceLabel(w.Vendor, 80)
 	w.Model = deviceLabel(w.Model, 96)
 	if deviceDigest.MatchString(w.Fingerprint) && len(s.PolicySecret) > 0 {
-		// The input is already scoped and hashed on Windows. Never forward the
+		// The input is already scoped and hashed on the client. Never forward the
 		// original digest, even to our own Relay. Separate environments by key.
 		mac := hmac.New(sha256.New, s.PolicySecret)
 		mac.Write([]byte("byod/sentry/device/v1/" + w.Fingerprint))
 		w.hardwareID = hex.EncodeToString(mac.Sum(nil)[:16])
-		w.Fingerprint = "smbios"
+		if w.OS == "macos" {
+			w.Fingerprint = "iokit"
+		} else {
+			w.Fingerprint = "smbios"
+		}
 	} else if !diagnosticEnum(w.Fingerprint, "placeholder missing unavailable") {
 		w.Fingerprint = "unavailable"
 	}
@@ -104,16 +130,32 @@ func (w *windowsDevice) annotate(payload map[string]any, tags map[string]string)
 		contexts = map[string]any{}
 		payload["contexts"] = contexts
 	}
-	version := "10"
-	if w.Server {
-		version = "Server"
-	} else if w.Build >= 22000 {
-		version = "11"
+	if w.OS == "macos" {
+		major, minor, bugfix := w.Build/10000, (w.Build/100)%100, w.Build%100
+		version := strconv.Itoa(major) + "." + strconv.Itoa(minor)
+		if bugfix > 0 {
+			version += "." + strconv.Itoa(bugfix)
+		}
+		osCtx := map[string]string{"name": "macOS", "version": version}
+		if w.Patch > 0 {
+			build := encodeMacKernelBuild(w.Patch)
+			osCtx["build"] = build
+			tags["macos_build"] = build
+		}
+		contexts["os"] = osCtx
+		tags["macos_version"] = version
+	} else {
+		version := "10"
+		if w.Server {
+			version = "Server"
+		} else if w.Build >= 22000 {
+			version = "11"
+		}
+		build := strconv.Itoa(w.Build) + "." + strconv.Itoa(w.Patch)
+		contexts["os"] = map[string]string{"name": "Windows", "version": version, "build": build}
+		tags["windows_version"] = version
+		tags["windows_build"] = build
 	}
-	build := strconv.Itoa(w.Build) + "." + strconv.Itoa(w.Patch)
-	contexts["os"] = map[string]string{"name": "Windows", "version": version, "build": build}
-	tags["windows_version"] = version
-	tags["windows_build"] = build
 	tags["hardware_source"] = w.Fingerprint
 	if w.hardwareID != "" {
 		tags["hardware_id"] = w.hardwareID

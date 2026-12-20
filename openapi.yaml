@@ -253,7 +253,7 @@ components:
     DeviceSnapshot:
       name: X-BYOD-Device
       in: header
-      description: Base64 UTF-8 JSON Windows diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant.
+      description: Base64 UTF-8 JSON Windows or macOS diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant.
       schema: {type: string, maxLength: 1368}
   securitySchemes: {adminToken: {type: apiKey, in: header, name: X-Admin-Token}, userSession: {type: apiKey, in: cookie, name: __Host-byod_user}, browserToken: {type: http, scheme: bearer}, csrf: {type: apiKey, in: header, name: X-CSRF-Token}, diagnosticGrant: {type: apiKey, in: header, name: Authorization, description: Diagnostic followed by a space and the grant nonce}}
   schemas:

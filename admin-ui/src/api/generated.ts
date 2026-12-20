@@ -996,7 +996,7 @@ export interface components {
     };
     responses: never;
     parameters: {
-        /** @description Base64 UTF-8 JSON Windows diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
+        /** @description Base64 UTF-8 JSON Windows or macOS diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
         DeviceSnapshot: string;
     };
     requestBodies: never;
@@ -1886,7 +1886,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Base64 UTF-8 JSON Windows diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
+                /** @description Base64 UTF-8 JSON Windows or macOS diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
                 "X-BYOD-Device"?: components["parameters"]["DeviceSnapshot"];
                 "X-BYOD-Installation"?: string;
                 "X-BYOD-Visit"?: string;
@@ -1960,7 +1960,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Base64 UTF-8 JSON Windows diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
+                /** @description Base64 UTF-8 JSON Windows or macOS diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
                 "X-BYOD-Device"?: components["parameters"]["DeviceSnapshot"];
                 "X-BYOD-Installation"?: string;
                 "X-BYOD-Visit"?: string;
@@ -2020,7 +2020,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Base64 UTF-8 JSON Windows diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
+                /** @description Base64 UTF-8 JSON Windows or macOS diagnostic snapshot, at most 1024 decoded bytes. The fingerprint is already scoped and hashed on the client. Omit when device diagnostics are disabled. Native events inherit the snapshot from their grant. */
                 "X-BYOD-Device"?: components["parameters"]["DeviceSnapshot"];
                 "X-BYOD-Installation"?: string;
                 "X-BYOD-Visit"?: string;
