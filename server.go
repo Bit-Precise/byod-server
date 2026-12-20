@@ -1355,8 +1355,21 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if len(parts) == 7 && parts[0] == "admin" && parts[1] == "api" && parts[2] == "exams" && parts[4] == "participants" && parts[6] == "reset-completion" && r.Method == http.MethodPost {
-		reset, subject, err := s.ExamStore.ResetExamCompletion(r.Context(), parts[3], parts[5], actor.ID)
+	if len(parts) == 7 && parts[0] == "admin" && parts[1] == "api" && parts[2] == "exams" && parts[4] == "participants" && parts[6] == "reset-completion" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		u, err := s.ExamStore.GetUser(r.Context(), parts[5])
+		if err != nil {
+			s.userError(w, err)
+			return
+		}
+		if u.Issuer != s.identityIssuer() {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		reset, subject, err := s.ExamStore.ResetExamCompletion(r.Context(), parts[3], u.ID, actor.ID)
 		if err != nil {
 			s.userError(w, err)
 			return
@@ -1369,7 +1382,7 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request) {
 			delete(s.completions, parts[3]+"\x00"+subject)
 			s.mu.Unlock()
 		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"exam_id": parts[3], "user_id": parts[5], "reset": reset})
+		s.writeJSON(w, http.StatusOK, map[string]any{"exam_id": parts[3], "user_id": u.ID, "reset": reset})
 		return
 	}
 	if len(parts) == 5 && parts[0] == "admin" && parts[1] == "api" && parts[2] == "exams" && parts[4] == "publish" && r.Method == http.MethodPost {

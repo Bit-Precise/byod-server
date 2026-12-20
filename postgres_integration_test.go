@@ -193,6 +193,48 @@ func TestPostgresExamLifecycle(t *testing.T) {
 	if second.Code != http.StatusGone {
 		t.Fatalf("completed student re-entered: %d %s", second.Code, second.Body.String())
 	}
+
+	adminUser, err := store.ResolveIdentity(ctx, OIDCIdentity{Issuer: service.identityIssuer(), Subject: "oidc:exam-admin-1", Name: "Exam Admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetExamAdmin(ctx, examID, adminUser.ID, true, adminUser.ID); err != nil {
+		t.Fatal(err)
+	}
+	adminLogin := randomToken(32)
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO byod_user_sessions(token_hash,user_id,expires_at)VALUES($1,$2,now()+interval '1 hour')`, digestToken(adminLogin), adminUser.ID); err != nil {
+		t.Fatal(err)
+	}
+	resetPath := "/admin/api/exams/" + examID + "/participants/" + user.ID + "/reset-completion"
+	badMethod := httptest.NewRecorder()
+	badMethodReq := httptest.NewRequest(http.MethodGet, resetPath, nil)
+	badMethodReq.AddCookie(&http.Cookie{Name: service.loginCookieName(), Value: adminLogin})
+	service.ServeHTTP(badMethod, badMethodReq)
+	if badMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET reset-completion: %d %s", badMethod.Code, badMethod.Body.String())
+	}
+	resetRec := httptest.NewRecorder()
+	resetReq := httptest.NewRequest(http.MethodPost, resetPath, nil)
+	resetReq.AddCookie(&http.Cookie{Name: service.loginCookieName(), Value: adminLogin})
+	resetReq.Header.Set("Origin", service.ExamOrigin)
+	resetReq.Header.Set("X-CSRF-Token", service.csrfToken(adminLogin))
+	service.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("POST reset-completion: %d %s", resetRec.Code, resetRec.Body.String())
+	}
+	var resetBody struct {
+		ExamID string `json:"exam_id"`
+		UserID string `json:"user_id"`
+		Reset  bool   `json:"reset"`
+	}
+	if err := json.Unmarshal(resetRec.Body.Bytes(), &resetBody); err != nil || !resetBody.Reset || resetBody.UserID != user.ID {
+		t.Fatalf("unexpected reset payload: %s (%v)", resetRec.Body.String(), err)
+	}
+	reentry := httptest.NewRecorder()
+	service.ServeHTTP(reentry, createRequest())
+	if reentry.Code != http.StatusCreated {
+		t.Fatalf("student could not re-enter after reset-completion: %d %s", reentry.Code, reentry.Body.String())
+	}
 }
 
 func TestPostgresStudentSignOutWithoutExams(t *testing.T) {

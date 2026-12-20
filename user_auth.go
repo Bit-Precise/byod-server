@@ -508,6 +508,9 @@ func (s *Service) globalUserAPI(w http.ResponseWriter, r *http.Request, actor Us
 		return true
 	}
 	if len(parts) >= 5 && parts[2] == "exams" && parts[4] == "participants" {
+		if len(parts) == 7 && parts[6] == "reset-completion" {
+			return false
+		}
 		if len(parts) == 5 && r.Method == http.MethodGet {
 			items, err := s.ExamStore.ListParticipants(r.Context(), parts[3])
 			if err != nil {
